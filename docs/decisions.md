@@ -113,3 +113,18 @@ We tested `docling.rs-wasm` in Chromium on three synthetic fixtures (`synthetic-
 - `tsc --noEmit`: 0 errors.
 - Vitest: **32/32 unit tests passing** across 8 test files (including PCM silence trimming, weighted punctuation word timing, citation/URL alignment, skip filters, and 30 s lookahead queue jump/eviction).
 - Playwright E2E: **2/2 specs passing (1.5 m)** — `stage1-document.spec.ts` (34.9 s) and `stage2-reading.spec.ts` (50.7 s, WASM Supertonic 3 audio playback, CSS Custom Highlight sentence & word active verification, instant speed preset + `]` shortcut, manual scroll "Back to reading", click-to-read jump, skip toggles, `Space` pause, zero external JS/WASM, zero console errors, zero document storage after closing).
+
+---
+
+## Stage 3 — Markdown & Streaming Int16 MP3/WAV Audio Export (2026-11-28)
+
+### 1. Streaming Int16 MP3 Architecture & Strict CSP (`src/core/export/`, `audio-export.worker.ts`)
+- **Zero-`blob:` CSP / Manifest V3 compliance:** Tightened production CSP from `worker-src 'self' blob:` to **`worker-src 'self'`**. Copies `node_modules/@mediabunny/mp3-encoder/dist/bundles/mediabunny-mp3-encoder.worker.js` (`379 KB`, LAME 3.100 SIMD WASM) into `public/mp3/` at build/dev time and sets `globalThis[Symbol.for('@mediabunny/mp3-encoder:workerUrl')]` inside `audio-export.worker.ts` before registering the custom encoder.
+- **Memory-bounded 100-page safety:** Audio export (`src/core/export/audio-exporter.ts`) reuses already-cached WAV clips via `extractInt16FromWav()` (zero redundant synthesis), synthesizes remaining sentences one-by-one at `1×` speed, converts `Float32Array` → `Int16Array` immediately, inserts natural inter-sentence/inter-block pauses (`160 ms` same block, `420 ms` between blocks, `520 ms` after titles/headings), and streams each `Int16Array` chunk directly into Mediabunny's `AudioSampleSource` (`format: 's16'`, mono, 96 kbps MP3) closing each `AudioSample` immediately. Only compressed MP3 packets accumulate (~12 KB/s).
+- **Automatic WAV fallback & cancellation:** If MP3 initialization or mid-stream encoding fails, `exportReadingQueueAudio` transparently retries in Int16 WAV mode (`encodeInt16ChunksToWav`) and notifies the user. Clicking Cancel aborts via `AbortSignal` and calls `export:cancel` + terminates the encoder worker immediately.
+- **Licensing:** `mediabunny` and `@mediabunny/mp3-encoder` are licensed under **MPL-2.0**; the bundled LAME 3.100 MP3 encoder is **LGPL-2.0+** (MIT-compatible, no GPL). Attribution added to `MODELS.md`.
+
+### 2. Verification (Chromium 141 @ 360 px, `worker-src 'self'`)
+- `tsc --noEmit`: 0 errors.
+- Vitest: **36/36 unit tests passing** across 9 test files (including Int16 WAV round-trip, pause scheduling, cached clip reuse, automatic WAV fallback, and AbortSignal cancellation).
+- Playwright E2E: **3/3 specs passing (4.1 m)** — `stage3-export.spec.ts` uploaded `synthetic-en-1col.pdf` via `<input type="file">`, downloaded and verified `synthetic-en-1col.md`, exported `synthetic-en-1col.mp3` via the self-hosted `mp3/mediabunny-mp3-encoder.worker.js` under strict `worker-src 'self'` CSP, verified MP3 headers and decoded the resulting MP3 in Chromium's native `AudioContext.decodeAudioData()` (mono, >15 s duration, non-silent RMS > 0.01), with 0 external JS/WASM requests and 0 console errors.

@@ -1,6 +1,6 @@
 /**
- * Pure PCM Float32 -> 16-bit mono WAV encoder.
- * Used for in-browser audio playback/verification and as WAV export fallback.
+ * Pure PCM Float32/Int16 -> 16-bit mono WAV encoder & reader.
+ * Used for in-browser playback clips, Int16 PCM extraction, and streaming WAV fallback.
  */
 
 export function float32ToInt16(pcm: Float32Array): Int16Array {
@@ -13,8 +13,17 @@ export function float32ToInt16(pcm: Float32Array): Int16Array {
 }
 
 export function encodeMonoWav(pcm: Float32Array, sampleRate: number): ArrayBuffer {
-  const int16 = float32ToInt16(pcm);
-  const dataByteLength = int16.byteLength;
+  return encodeInt16ChunksToWav([float32ToInt16(pcm)], sampleRate);
+}
+
+/**
+ * Concatenates an array of mono Int16 PCM chunks into a single valid 16-bit
+ * RIFF/WAVE ArrayBuffer without ever expanding to Float32.
+ */
+export function encodeInt16ChunksToWav(chunks: Int16Array[], sampleRate: number): ArrayBuffer {
+  let totalSamples = 0;
+  for (const c of chunks) totalSamples += c.length;
+  const dataByteLength = totalSamples * 2;
   const buffer = new ArrayBuffer(44 + dataByteLength);
   const view = new DataView(buffer);
 
@@ -32,8 +41,34 @@ export function encodeMonoWav(pcm: Float32Array, sampleRate: number): ArrayBuffe
   writeAscii(view, 36, 'data');
   view.setUint32(40, dataByteLength, true);
 
-  new Uint8Array(buffer, 44).set(new Uint8Array(int16.buffer));
+  const dst = new Uint8Array(buffer, 44);
+  let byteOffset = 0;
+  for (const chunk of chunks) {
+    const src = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    dst.set(src, byteOffset);
+    byteOffset += src.byteLength;
+  }
+
   return buffer;
+}
+
+/**
+ * Extracts raw mono Int16 PCM samples and sample rate from a 44-byte RIFF/WAVE buffer.
+ */
+export function extractInt16FromWav(wavBuffer: ArrayBuffer): {
+  pcmInt16: Int16Array;
+  sampleRate: number;
+} {
+  if (wavBuffer.byteLength < 44) {
+    throw new Error('Invalid WAV buffer: shorter than 44 bytes');
+  }
+  const view = new DataView(wavBuffer);
+  const sampleRate = view.getUint32(24, true);
+  const dataByteLength = Math.min(view.getUint32(40, true), wavBuffer.byteLength - 44);
+  const sampleCount = Math.floor(dataByteLength / 2);
+  // Copy into a cleanly aligned Int16Array so transfers never detach the cached WAV buffer.
+  const copy = wavBuffer.slice(44, 44 + sampleCount * 2);
+  return { pcmInt16: new Int16Array(copy), sampleRate };
 }
 
 function writeAscii(view: DataView, offset: number, text: string): void {

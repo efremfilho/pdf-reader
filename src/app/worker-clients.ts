@@ -4,9 +4,12 @@
  */
 
 import type { PdfExtractionAdapter } from '../core/document-pipeline.ts';
+import type { AudioEncoderAdapter } from '../core/export/audio-exporter.ts';
 import type { SupertonicWorkerAdapter } from '../core/tts/supertonic-engine.ts';
 import type { BBox, PageExtract } from '../core/types.ts';
 import type {
+  AudioExportWorkerRequest,
+  AudioExportWorkerResponse,
   LayoutWorkerRequest,
   LayoutWorkerResponse,
   PdfWorkerRequest,
@@ -246,6 +249,68 @@ export function createSupertonicWorkerClient(): SupertonicWorkerAdapter {
         wordTimings: res.wordTimings,
       };
     },
+    terminate: () => rpc.terminate(),
+  };
+}
+
+export function createAudioExportWorkerClient(): AudioEncoderAdapter {
+  const rpc = new RpcWorker<AudioExportWorkerRequest, AudioExportWorkerResponse>(
+    () =>
+      new Worker(new URL('../core/workers/audio-export.worker.ts', import.meta.url), {
+        type: 'module',
+      }),
+  );
+
+  return {
+    async start(sampleRate: number, preferMp3 = true) {
+      const res = await rpc.call({
+        id: makeId(),
+        type: 'export:start',
+        sampleRate,
+        appBaseUrl: getAppBaseUrl(),
+        preferMp3,
+      });
+      if (res.type !== 'export:started') {
+        throw new Error('Unexpected response to export:start');
+      }
+      return { format: res.format, fallbackReason: res.fallbackReason };
+    },
+
+    async pushChunk(pcmInt16: Int16Array, pauseAfterMs: number) {
+      // Ensure we transfer a tightly sized buffer matching the Int16Array view.
+      const copy = new Int16Array(pcmInt16).buffer;
+      const res = await rpc.call(
+        { id: makeId(), type: 'export:push-chunk', pcmInt16: copy, pauseAfterMs },
+        [copy],
+      );
+      if (res.type !== 'export:chunk-ack') {
+        throw new Error('Unexpected response to export:push-chunk');
+      }
+      return { totalDurationSec: res.totalDurationSec };
+    },
+
+    async finish() {
+      const res = await rpc.call({ id: makeId(), type: 'export:finish' });
+      if (res.type !== 'export:done') {
+        throw new Error('Unexpected response to export:finish');
+      }
+      return {
+        format: res.format,
+        mimeType: res.mimeType,
+        audioBuffer: res.audioBuffer,
+        durationSec: res.durationSec,
+        fallbackReason: res.fallbackReason,
+      };
+    },
+
+    async cancel() {
+      try {
+        await rpc.call({ id: makeId(), type: 'export:cancel' });
+      } catch {
+        // ignore if already terminated
+      }
+    },
+
     terminate: () => rpc.terminate(),
   };
 }

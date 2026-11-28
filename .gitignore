@@ -2,6 +2,7 @@ node_modules/
 dist/
 public/ort/
 public/ort-tf/
+public/mp3/
 fixtures/local/
 test-results/
 playwright-report/

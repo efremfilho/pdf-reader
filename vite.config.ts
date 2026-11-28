@@ -41,6 +41,18 @@ function copyOnnxRuntimeAssets(): Plugin {
     } else {
       copyOrtDir(rootOrt, path.resolve(__dirname, 'public/ort-tf'));
     }
+
+    // Host Mediabunny's LAME MP3 encoder worker locally so strict CSP / MV3 never needs a blob: worker URL.
+    const mp3WorkerSrc = path.resolve(
+      __dirname,
+      'node_modules/@mediabunny/mp3-encoder/dist/bundles/mediabunny-mp3-encoder.worker.js',
+    );
+    if (fs.existsSync(mp3WorkerSrc)) {
+      const mp3DestDir = path.resolve(__dirname, 'public/mp3');
+      fs.rmSync(mp3DestDir, { recursive: true, force: true });
+      fs.mkdirSync(mp3DestDir, { recursive: true });
+      fs.copyFileSync(mp3WorkerSrc, path.join(mp3DestDir, 'mediabunny-mp3-encoder.worker.js'));
+    }
   };
 
   return {
@@ -79,7 +91,7 @@ function productionCspPlugin(): Plugin {
       const csp = [
         "default-src 'self'",
         "script-src 'self' 'wasm-unsafe-eval'",
-        "worker-src 'self' blob:",
+        "worker-src 'self'",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' blob: data:",
         "media-src 'self' blob:",

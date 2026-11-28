@@ -15,4 +15,6 @@ This project's application code is licensed under the **MIT License**. Machine l
 
 ## Third-Party Runtime Dependencies (License Check)
 
-All JavaScript and WebAssembly dependencies are MIT, Apache-2.0, BSD, ISC, or MPL-2.0 (weak file-level copyleft, MIT-compatible). No GPL dependencies (such as eSpeak NG or Piper) are used.
+All JavaScript and WebAssembly dependencies are MIT, Apache-2.0, BSD, ISC, MPL-2.0, or LGPL-2.0+ (MIT-compatible). No GPL dependencies (such as eSpeak NG or Piper) are used.
+
+- **MP3 Encoding:** Powered by [Mediabunny](https://mediabunny.dev/) and `@mediabunny/mp3-encoder` (MPL-2.0), which bundles an unmodified SIMD WebAssembly build of the [LAME MP3 Encoder](https://lame.sourceforge.io/) 3.100 (LGPL-2.0+).

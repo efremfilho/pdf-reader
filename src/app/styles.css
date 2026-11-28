@@ -215,6 +215,19 @@ input:focus-visible,
   color: var(--info-text);
 }
 
+.banner-ok {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.export-banner-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .banner-warn {
   background: var(--warn-bg);
   color: var(--warn-text);

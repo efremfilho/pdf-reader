@@ -27,7 +27,6 @@ export type PdfWorkerRequest =
       type: 'pdf:extract-page';
       pageNumber: number;
       scale: number;
-      /** Optional PNG preview generation for Layout view. */
       includePng?: boolean;
     }
   | {
@@ -177,6 +176,65 @@ export type TtsWorkerResponse =
       synthMs: number;
       rtf: number;
       wordTimings?: Array<{ word: string; startSec: number; endSec: number }>;
+    }
+  | {
+      id: number;
+      type: 'error';
+      message: string;
+    };
+
+/* ---------- Streaming Audio Export Worker Protocol ---------- */
+
+export type AudioExportWorkerRequest =
+  | {
+      id: number;
+      type: 'export:start';
+      sampleRate: number;
+      appBaseUrl: string;
+      preferMp3?: boolean;
+      bitrate?: number;
+    }
+  | {
+      id: number;
+      type: 'export:push-chunk';
+      /** Mono Int16 PCM buffer (transferred). */
+      pcmInt16: ArrayBuffer;
+      /** Silence pause appended after this chunk in milliseconds. */
+      pauseAfterMs: number;
+    }
+  | {
+      id: number;
+      type: 'export:finish';
+    }
+  | {
+      id: number;
+      type: 'export:cancel';
+    };
+
+export type AudioExportWorkerResponse =
+  | {
+      id: number;
+      type: 'export:started';
+      format: 'mp3' | 'wav';
+      fallbackReason?: string;
+    }
+  | {
+      id: number;
+      type: 'export:chunk-ack';
+      totalDurationSec: number;
+    }
+  | {
+      id: number;
+      type: 'export:done';
+      format: 'mp3' | 'wav';
+      mimeType: 'audio/mpeg' | 'audio/wav';
+      audioBuffer: ArrayBuffer;
+      durationSec: number;
+      fallbackReason?: string;
+    }
+  | {
+      id: number;
+      type: 'export:cancelled';
     }
   | {
       id: number;

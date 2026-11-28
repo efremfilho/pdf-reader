@@ -5,6 +5,11 @@ import pt2ColFixtureUrl from '../../fixtures/synthetic/synthetic-pt-2col.pdf?url
 import scannedFixtureUrl from '../../fixtures/synthetic/synthetic-scanned.pdf?url';
 import { runIncrementalDocumentPipeline } from '../core/document-pipeline.ts';
 import { BufferDocumentSource, FileDocumentSource, type DocumentSource } from '../core/document-source.ts';
+import { buildExportFilename } from '../core/export/audio-export-plan.ts';
+import {
+  exportReadingQueueAudio,
+  type AudioExportProgress,
+} from '../core/export/audio-exporter.ts';
 import { HeronLayout } from '../core/layout/heron-layout.ts';
 import { HeuristicLayout } from '../core/layout/heuristic-layout.ts';
 import { docToMarkdown } from '../core/markdown.ts';
@@ -22,6 +27,7 @@ import { PlayerBar } from './components/PlayerBar.tsx';
 import { ReaderView } from './components/ReaderView.tsx';
 import { detectUiLang, getMessages, type UiLang } from './i18n.ts';
 import {
+  createAudioExportWorkerClient,
   createHeronWorkerClient,
   createPdfWorkerClient,
   createSupertonicWorkerClient,
@@ -119,8 +125,11 @@ export function App() {
     speed: initialPrefs.speed ?? 1.0,
   });
   const [autoScroll, setAutoScroll] = useState(true);
+  const [exportProgress, setExportProgress] = useState<AudioExportProgress | null>(null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const exportAbortRef = useRef<AbortController | null>(null);
   const pdfClientRef = useRef<ReturnType<typeof createPdfWorkerClient> | null>(null);
   const heronClientRef = useRef<ReturnType<typeof createHeronWorkerClient> | null>(null);
   const heronInitializedBackendRef = useRef<ExecutionBackend | null>(null);
@@ -291,6 +300,7 @@ export function App() {
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      exportAbortRef.current?.abort();
       terminatePdfWorker();
       terminateHeronWorker();
       disposePlayer();
@@ -508,6 +518,8 @@ export function App() {
   const handleCloseDocument = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    exportAbortRef.current?.abort();
+    exportAbortRef.current = null;
     terminatePdfWorker();
     playerRef.current?.clearDocumentAudio();
     speechLangManualRef.current = false;
@@ -518,6 +530,8 @@ export function App() {
     setDownloadPercent(null);
     setFallbackWarning(null);
     setErrorMessage(null);
+    setExportProgress(null);
+    setExportNotice(null);
     setSettingsOpen(false);
     setCopied(false);
     setAutoScroll(true);
@@ -564,6 +578,92 @@ export function App() {
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1800);
   }, [doc]);
+
+  const triggerEphemeralDownload = useCallback((blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, []);
+
+  const handleDownloadMarkdown = useCallback(() => {
+    if (!doc || !source) return;
+    const md = docToMarkdown(doc);
+    const filename = buildExportFilename(source.name, 'md');
+    triggerEphemeralDownload(new Blob([md], { type: 'text/markdown;charset=utf-8' }), filename);
+  }, [doc, source, triggerEphemeralDownload]);
+
+  const handleCancelAudioExport = useCallback(() => {
+    exportAbortRef.current?.abort();
+  }, []);
+
+  const handleDownloadAudio = useCallback(async () => {
+    if (!doc || !source || doc.isScanned || readingQueue.length === 0) return;
+    if (exportAbortRef.current) return;
+
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+    setErrorMessage(null);
+    setExportNotice(null);
+
+    const player = ensurePlayer();
+    player.pause();
+    const encoder = createAudioExportWorkerClient();
+
+    try {
+      const result = await exportReadingQueueAudio({
+        queue: readingQueue,
+        lang: speechLang,
+        voice,
+        engine: player.getEngine(),
+        encoder,
+        getCachedClip: (id) => player.getCachedClip(id),
+        preferMp3: true,
+        signal: controller.signal,
+        onProgress: (p) => {
+          if (!controller.signal.aborted) {
+            setExportProgress(p);
+          }
+        },
+      });
+
+      const filename = buildExportFilename(source.name, result.format);
+      triggerEphemeralDownload(
+        new Blob([result.audioBuffer], { type: result.mimeType }),
+        filename,
+      );
+      void refreshCacheInfo();
+      setExportNotice(
+        result.format === 'wav' && result.fallbackReason
+          ? `${t.exportAudioWavFallback} (${result.durationSec.toFixed(1)} s)`
+          : t.exportAudioDone(result.format, result.durationSec),
+      );
+    } catch (err) {
+      if ((err as Error)?.name !== 'AbortError' && !controller.signal.aborted) {
+        setErrorMessage(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      encoder.terminate();
+      if (exportAbortRef.current === controller) {
+        exportAbortRef.current = null;
+        setExportProgress(null);
+      }
+    }
+  }, [
+    doc,
+    ensurePlayer,
+    readingQueue,
+    refreshCacheInfo,
+    source,
+    speechLang,
+    t,
+    triggerEphemeralDownload,
+    voice,
+  ]);
 
   const handleClearModels = useCallback(async () => {
     terminateHeronWorker();
@@ -644,6 +744,26 @@ export function App() {
                 onClick={() => void handleCopyMarkdown()}
               >
                 {copied ? t.copiedMarkdown : t.copyMarkdown}
+              </button>
+
+              <button
+                type="button"
+                className="btn-secondary"
+                data-testid="download-md"
+                disabled={!doc || doc.isScanned}
+                onClick={handleDownloadMarkdown}
+              >
+                {t.downloadMarkdown}
+              </button>
+
+              <button
+                type="button"
+                className="btn-secondary"
+                data-testid="download-audio"
+                disabled={!doc || doc.isScanned || readingQueue.length === 0 || Boolean(exportProgress)}
+                onClick={() => void handleDownloadAudio()}
+              >
+                {t.downloadAudio}
               </button>
             </>
           )}
@@ -757,6 +877,39 @@ export function App() {
         {errorMessage && (
           <div className="banner banner-error" data-testid="error-msg" role="alert">
             {errorMessage}
+          </div>
+        )}
+
+        {exportProgress && (
+          <div className="banner banner-info export-banner" data-testid="audio-export-banner" role="status">
+            <div className="export-banner-row">
+              <span>
+                {exportProgress.phase === 'loading-model'
+                  ? `${t.loadingVoice}${exportProgress.detail ? ` (${exportProgress.detail})` : ''}`
+                  : exportProgress.phase === 'finalizing'
+                    ? t.exportingAudioFinalizing(exportProgress.format)
+                    : t.exportingAudio(
+                        exportProgress.current,
+                        exportProgress.total,
+                        exportProgress.format,
+                      )}
+              </span>
+              <button
+                type="button"
+                className="btn-secondary compact-btn"
+                data-testid="cancel-audio-export"
+                onClick={handleCancelAudioExport}
+              >
+                {t.cancelExport}
+              </button>
+            </div>
+            <progress max={100} value={exportProgress.percent} className="progress-bar" />
+          </div>
+        )}
+
+        {exportNotice && !exportProgress && (
+          <div className="banner banner-ok" data-testid="audio-export-notice" role="status">
+            {exportNotice}
           </div>
         )}
 

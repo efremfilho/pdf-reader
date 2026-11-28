@@ -33,6 +33,15 @@ const MESSAGES = {
     viewLayout: 'Layout',
     copyMarkdown: 'Copy Markdown',
     copiedMarkdown: 'Copied!',
+    downloadMarkdown: 'Download .md',
+    downloadAudio: 'Download audio',
+    exportingAudio: (cur: number, total: number, fmt: string) =>
+      `Exporting ${fmt.toUpperCase()} (${cur}/${total})…`,
+    exportingAudioFinalizing: (fmt: string) => `Finalizing ${fmt.toUpperCase()}…`,
+    exportAudioDone: (fmt: string, sec: number) =>
+      `Audio exported (${fmt.toUpperCase()}, ${sec.toFixed(1)} s).`,
+    exportAudioWavFallback: 'MP3 encoder unavailable; exported as WAV instead.',
+    cancelExport: 'Cancel',
     settings: 'Settings',
     closeDoc: 'Close',
     closeDocAria: 'Close document',
@@ -105,6 +114,15 @@ const MESSAGES = {
     viewLayout: 'Layout',
     copyMarkdown: 'Copiar Markdown',
     copiedMarkdown: 'Copiado!',
+    downloadMarkdown: 'Baixar .md',
+    downloadAudio: 'Baixar áudio',
+    exportingAudio: (cur: number, total: number, fmt: string) =>
+      `Exportando ${fmt.toUpperCase()} (${cur}/${total})…`,
+    exportingAudioFinalizing: (fmt: string) => `Finalizando ${fmt.toUpperCase()}…`,
+    exportAudioDone: (fmt: string, sec: number) =>
+      `Áudio exportado (${fmt.toUpperCase()}, ${sec.toFixed(1)} s).`,
+    exportAudioWavFallback: 'Codificador MP3 indisponível; exportado em WAV.',
+    cancelExport: 'Cancelar',
     settings: 'Ajustes',
     closeDoc: 'Fechar',
     closeDocAria: 'Fechar documento',

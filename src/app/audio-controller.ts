@@ -137,6 +137,14 @@ export class SynchronizedAudioPlayer {
     return this.activeSlot === 'A' ? this.audioB : this.audioA;
   }
 
+  getEngine(): TtsEngine {
+    return this.engine;
+  }
+
+  getCachedClip(sentenceId: string): SynthesizedClip | undefined {
+    return this.synthQueue.getCached(sentenceId);
+  }
+
   setAutoScroll(enabled: boolean): void {
     this.autoScrollEnabled = enabled;
     if (enabled && this.activeClip) {
