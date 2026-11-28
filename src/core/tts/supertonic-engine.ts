@@ -1,0 +1,105 @@
+/**
+ * Supertonic 3 implementation of `TtsEngine`.
+ * Wraps an injected worker RPC adapter so `src/core` stays DOM-free.
+ */
+
+import { SUPERTONIC_MODEL } from '../config.ts';
+import type { ExecutionBackend } from '../types.ts';
+import type { ProgressPayload } from '../worker-protocol.ts';
+import type { TtsEngine, TtsSynthesisResult, TtsSynthesizeOptions, TtsVoiceInfo } from './types.ts';
+
+export const SUPERTONIC_LANGS = [
+  'en', 'pt', 'es', 'fr', 'de', 'it', 'ja', 'ko', 'nl', 'pl', 'ru', 'tr', 'vi',
+  'ar', 'bg', 'cs', 'da', 'el', 'et', 'fi', 'hi', 'hr', 'hu', 'id', 'lt', 'lv',
+  'ro', 'sk', 'sl', 'sv', 'uk',
+] as const;
+
+export const SUPERTONIC_VOICES: readonly TtsVoiceInfo[] = SUPERTONIC_MODEL.voices.map((id) => ({
+  id,
+  label: id.startsWith('F') ? `Voice ${id} (Female)` : `Voice ${id} (Male)`,
+  gender: id.startsWith('F') ? 'female' : 'male',
+  langs: SUPERTONIC_LANGS,
+}));
+
+export interface SupertonicWorkerAdapter {
+  init(
+    backend: ExecutionBackend,
+    onProgress?: (p: ProgressPayload) => void,
+  ): Promise<{ actualBackend: ExecutionBackend; dtypeDescription: string; downloadBytes: number; loadMs: number }>;
+  synthesize(
+    text: string,
+    lang: string,
+    voice: string,
+    numInferenceSteps?: number,
+  ): Promise<{
+    pcm: Float32Array;
+    sampleRate: number;
+    audioDurationSec: number;
+    synthMs: number;
+    rtf: number;
+    wordTimings?: Array<{ word: string; startSec: number; endSec: number }>;
+  }>;
+  terminate(): void;
+}
+
+export class SupertonicTtsEngine implements TtsEngine {
+  readonly id = 'supertonic-3';
+  private readonly adapter: SupertonicWorkerAdapter;
+  private readonly backend: ExecutionBackend;
+  private loaded = false;
+  private loadPromise: Promise<void> | null = null;
+  actualBackend: ExecutionBackend;
+
+  constructor(adapter: SupertonicWorkerAdapter, backend: ExecutionBackend) {
+    this.adapter = adapter;
+    this.backend = backend;
+    this.actualBackend = backend;
+  }
+
+  async load(onProgress?: (progress: ProgressPayload) => void): Promise<void> {
+    if (this.loaded) return;
+    if (!this.loadPromise) {
+      this.loadPromise = this.adapter
+        .init(this.backend, onProgress)
+        .then((info) => {
+          this.actualBackend = info.actualBackend;
+          this.loaded = true;
+        })
+        .catch((err) => {
+          this.loadPromise = null;
+          throw err;
+        });
+    }
+    return this.loadPromise;
+  }
+
+  voices(_lang: string): TtsVoiceInfo[] {
+    return [...SUPERTONIC_VOICES];
+  }
+
+  async synthesize(text: string, options: TtsSynthesizeOptions): Promise<TtsSynthesisResult> {
+    if (!this.loaded) {
+      await this.load();
+    }
+    const res = await this.adapter.synthesize(
+      text,
+      options.lang,
+      options.voice,
+      options.numInferenceSteps ?? 5,
+    );
+    return {
+      pcm: res.pcm,
+      sampleRate: res.sampleRate,
+      durationSec: res.audioDurationSec,
+      synthMs: res.synthMs,
+      rtf: res.rtf,
+      wordTimings: res.wordTimings,
+    };
+  }
+
+  dispose(): void {
+    this.loaded = false;
+    this.loadPromise = null;
+    this.adapter.terminate();
+  }
+}

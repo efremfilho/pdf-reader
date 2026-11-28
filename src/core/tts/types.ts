@@ -1,0 +1,78 @@
+/**
+ * DOM-free TTS engine and reading-queue types.
+ * Implemented by Supertonic 3 (default, 31 langs) and Kokoro (Stage 5, EN with
+ * native token timestamps).
+ */
+
+import type { BlockType, WordSpan } from '../types.ts';
+import type { ProgressPayload } from '../worker-protocol.ts';
+
+export interface TtsVoiceInfo {
+  id: string;
+  label: string;
+  gender: 'female' | 'male';
+  langs: readonly string[];
+}
+
+export interface WordTiming {
+  word: string;
+  startSec: number;
+  endSec: number;
+}
+
+export interface TtsSynthesizeOptions {
+  voice: string;
+  lang: string;
+  numInferenceSteps?: number;
+}
+
+export interface TtsSynthesisResult {
+  pcm: Float32Array;
+  sampleRate: number;
+  durationSec: number;
+  synthMs: number;
+  rtf: number;
+  /** Native engine word timestamps when available (e.g. Kokoro timestamped). */
+  wordTimings?: WordTiming[];
+}
+
+export interface TtsEngine {
+  readonly id: string;
+  load(onProgress?: (progress: ProgressPayload) => void): Promise<void>;
+  voices(lang: string): TtsVoiceInfo[];
+  synthesize(text: string, options: TtsSynthesizeOptions): Promise<TtsSynthesisResult>;
+  dispose(): void;
+}
+
+export type VisualReadMode = 'summary' | 'caption' | 'skip';
+
+export interface SkipOptions {
+  skipFootnotes: boolean;
+  skipCitations: boolean;
+  skipUrls: boolean;
+  skipFormulas: boolean;
+  visualsMode: VisualReadMode;
+}
+
+export const DEFAULT_SKIP_OPTIONS: SkipOptions = {
+  skipFootnotes: true,
+  skipCitations: true,
+  skipUrls: true,
+  skipFormulas: false,
+  visualsMode: 'summary',
+};
+
+export interface ReadingQueueItem {
+  /** Global index in the current reading queue. */
+  queueIndex: number;
+  blockId: string;
+  blockType: BlockType;
+  pageIndex: number;
+  sentenceId: string;
+  displayText: string;
+  spokenText: string;
+  /** Word spans indexed into `displayText` (for CSS Custom Highlight ranges). */
+  displayWords: WordSpan[];
+  /** Character-count estimate of duration at 1x speed before synthesis completes. */
+  estimatedDurationSec: number;
+}

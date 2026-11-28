@@ -541,7 +541,7 @@ export async function assembleDocument(
           }
         }
         for (const bg of bulletGroups) {
-          const text = dehyphenateLines(bg.textLines);
+          const text = dehyphenateLines(bg.textLines).replace(BULLET_LINE_RE, '').trim();
           if (!text) continue;
           blocks.push({
             id: `b${blockCounter++}`,
@@ -581,13 +581,20 @@ export async function assembleDocument(
       croppedImage = await cropper(page, entry.region.bbox);
     }
 
+    const cleanedText =
+      type === 'figure'
+        ? entry.caption ?? ''
+        : type === 'list_item'
+          ? entry.text.replace(BULLET_LINE_RE, '').trim()
+          : entry.text;
+
     blocks.push({
       id: `b${blockCounter++}`,
       type,
       level,
       pageIndex: entry.pageIndex,
       bbox: entry.region.bbox,
-      text: type === 'figure' ? entry.caption ?? '' : entry.text,
+      text: cleanedText,
       caption: entry.caption,
       tableRows: entry.tableRows,
       croppedImage,

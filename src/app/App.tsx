@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import en2ColFixtureUrl from '../../fixtures/synthetic/synthetic-en-2col.pdf?url';
 import en3ColFixtureUrl from '../../fixtures/synthetic/synthetic-en-3col.pdf?url';
 import pt2ColFixtureUrl from '../../fixtures/synthetic/synthetic-pt-2col.pdf?url';
@@ -12,24 +12,89 @@ import {
   clearDownloadedModelCaches,
   inspectDownloadedModelCacheBytes,
 } from '../core/model-cache.ts';
+import { buildReadingQueue } from '../core/tts/reading-queue.ts';
+import { SupertonicTtsEngine } from '../core/tts/supertonic-engine.ts';
+import { DEFAULT_SKIP_OPTIONS, type SkipOptions } from '../core/tts/types.ts';
 import type { Doc, ExecutionBackend, LayoutAnalyzer, LayoutAnalyzerMode } from '../core/types.ts';
+import { SynchronizedAudioPlayer, type PlayerSnapshot } from './audio-controller.ts';
 import { LayoutView } from './components/LayoutView.tsx';
+import { PlayerBar } from './components/PlayerBar.tsx';
 import { ReaderView } from './components/ReaderView.tsx';
 import { detectUiLang, getMessages, type UiLang } from './i18n.ts';
-import { createHeronWorkerClient, createPdfWorkerClient } from './worker-clients.ts';
+import {
+  createHeronWorkerClient,
+  createPdfWorkerClient,
+  createSupertonicWorkerClient,
+} from './worker-clients.ts';
 
 type ActiveView = 'reader' | 'layout';
+
+const PREFS_KEY = 'pdf-reader:prefs';
+
+interface StoredPrefs {
+  speed?: number;
+  voice?: string;
+  fontSizePx?: number;
+  theme?: 'light' | 'dark';
+  skipOptions?: SkipOptions;
+}
+
+function loadPrefs(): StoredPrefs {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as StoredPrefs;
+  } catch {
+    return {};
+  }
+}
+
+function savePrefs(prefs: StoredPrefs): void {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const INITIAL_PLAYER_STATE: PlayerSnapshot = {
+  status: 'idle',
+  currentIndex: 0,
+  totalSentences: 0,
+  activeSentenceId: null,
+  activeWord: null,
+  speed: 1.0,
+  elapsedSec: 0,
+  remainingSec: 0,
+  totalSec: 0,
+  bufferedCount: 0,
+  modelProgressText: null,
+  modelDownloadPercent: null,
+  error: null,
+};
+
 export function App() {
+  const initialPrefs = useMemo(loadPrefs, []);
+
   const [uiLang, setUiLang] = useState<UiLang>(detectUiLang);
-  const [theme, setTheme] = useState<'light' | 'dark'>(() =>
-    window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+  const [theme, setTheme] = useState<'light' | 'dark'>(
+    () =>
+      initialPrefs.theme ??
+      (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
   );
-  const [fontSizePx, setFontSizePx] = useState<number>(17);
+  const [fontSizePx, setFontSizePx] = useState<number>(initialPrefs.fontSizePx ?? 17);
+  const [speed, setSpeed] = useState<number>(initialPrefs.speed ?? 1.0);
+  const [voice, setVoice] = useState<string>(initialPrefs.voice ?? 'F1');
+  const [skipOptions, setSkipOptions] = useState<SkipOptions>(
+    initialPrefs.skipOptions ?? DEFAULT_SKIP_OPTIONS,
+  );
+  const [speechLang, setSpeechLang] = useState<'pt' | 'en'>('en');
+  const speechLangManualRef = useRef(false);
+
   const [analyzerMode, setAnalyzerMode] = useState<LayoutAnalyzerMode>('heron');
   const [backend, setBackend] = useState<ExecutionBackend>('wasm');
   const [webgpuSupported, setWebgpuSupported] = useState(false);
@@ -49,16 +114,27 @@ export function App() {
   const [fallbackWarning, setFallbackWarning] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const [playerState, setPlayerState] = useState<PlayerSnapshot>({
+    ...INITIAL_PLAYER_STATE,
+    speed: initialPrefs.speed ?? 1.0,
+  });
+  const [autoScroll, setAutoScroll] = useState(true);
+
   const abortRef = useRef<AbortController | null>(null);
   const pdfClientRef = useRef<ReturnType<typeof createPdfWorkerClient> | null>(null);
   const heronClientRef = useRef<ReturnType<typeof createHeronWorkerClient> | null>(null);
   const heronInitializedBackendRef = useRef<ExecutionBackend | null>(null);
+  const playerRef = useRef<SynchronizedAudioPlayer | null>(null);
+  const playerBackendRef = useRef<ExecutionBackend | null>(null);
+  const programmaticScrollUntilRef = useRef<number>(0);
 
   const t = getMessages(uiLang);
 
+  // Persist ONLY small UI/playback preferences (zero document data ever).
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-  }, [theme]);
+    savePrefs({ speed, voice, fontSizePx, theme, skipOptions });
+  }, [fontSizePx, skipOptions, speed, theme, voice]);
 
   const refreshCacheInfo = useCallback(async () => {
     try {
@@ -123,6 +199,78 @@ export function App() {
     void probeGpu();
   }, [refreshCacheInfo]);
 
+  const readingQueue = useMemo(() => {
+    if (!doc || doc.isScanned) return [];
+    return buildReadingQueue(doc, skipOptions);
+  }, [doc, skipOptions]);
+
+  const ensurePlayer = useCallback((): SynchronizedAudioPlayer => {
+    if (playerRef.current && playerBackendRef.current === backend) {
+      return playerRef.current;
+    }
+    playerRef.current?.dispose();
+    const engine = new SupertonicTtsEngine(createSupertonicWorkerClient(), backend);
+    const nextPlayer = new SynchronizedAudioPlayer(engine, {
+      onStateChange: (snapshot) => {
+        setPlayerState(snapshot);
+        if (snapshot.status === 'playing' && snapshot.modelDownloadPercent === null) {
+          void refreshCacheInfo();
+        }
+      },
+      onAutoScrollSentence: () => {
+        programmaticScrollUntilRef.current = performance.now() + 900;
+      },
+    });
+    nextPlayer.setSpeed(speed);
+    nextPlayer.setAutoScroll(autoScroll);
+    playerRef.current = nextPlayer;
+    playerBackendRef.current = backend;
+    return nextPlayer;
+  }, [autoScroll, backend, refreshCacheInfo, speed]);
+
+  // Synchronize reading queue, language, and voice into the player whenever they change.
+  useEffect(() => {
+    if (!doc || doc.isScanned) return;
+    if (!speechLangManualRef.current && doc.language !== speechLang) {
+      setSpeechLang(doc.language);
+    }
+  }, [doc, speechLang]);
+
+  useEffect(() => {
+    if (!doc || doc.isScanned) return;
+    if (playerRef.current) {
+      playerRef.current.setQueue(readingQueue, speechLang, voice);
+    } else {
+      setPlayerState((prev) => ({
+        ...prev,
+        totalSentences: readingQueue.length,
+        currentIndex: Math.min(prev.currentIndex, Math.max(0, readingQueue.length - 1)),
+        activeSentenceId: readingQueue[0]?.sentenceId ?? null,
+      }));
+    }
+  }, [doc, readingQueue, speechLang, voice]);
+
+  useEffect(() => {
+    playerRef.current?.setAutoScroll(autoScroll);
+  }, [autoScroll]);
+
+  // Pause auto-scroll when the user scrolls manually.
+  useEffect(() => {
+    if (!doc || view !== 'reader') return;
+    const onManualScroll = () => {
+      if (performance.now() < programmaticScrollUntilRef.current) return;
+      if (playerState.status === 'playing' || playerState.status === 'buffering') {
+        setAutoScroll(false);
+      }
+    };
+    window.addEventListener('wheel', onManualScroll, { passive: true });
+    window.addEventListener('touchmove', onManualScroll, { passive: true });
+    return () => {
+      window.removeEventListener('wheel', onManualScroll);
+      window.removeEventListener('touchmove', onManualScroll);
+    };
+  }, [doc, playerState.status, view]);
+
   const terminatePdfWorker = useCallback(() => {
     pdfClientRef.current?.terminate();
     pdfClientRef.current = null;
@@ -134,13 +282,108 @@ export function App() {
     heronInitializedBackendRef.current = null;
   }, []);
 
+  const disposePlayer = useCallback(() => {
+    playerRef.current?.dispose();
+    playerRef.current = null;
+    playerBackendRef.current = null;
+  }, []);
+
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
       terminatePdfWorker();
       terminateHeronWorker();
+      disposePlayer();
     };
-  }, [terminateHeronWorker, terminatePdfWorker]);
+  }, [disposePlayer, terminateHeronWorker, terminatePdfWorker]);
+
+  const handleSpeedChange = useCallback((nextSpeed: number) => {
+    const clamped = Math.round(Math.max(0.5, Math.min(4.0, nextSpeed)) * 10) / 10;
+    setSpeed(clamped);
+    playerRef.current?.setSpeed(clamped);
+    setPlayerState((prev) => ({ ...prev, speed: clamped }));
+  }, []);
+
+  const handleTogglePlay = useCallback(() => {
+    if (!doc || doc.isScanned || readingQueue.length === 0) return;
+    const p = ensurePlayer();
+    p.setQueue(readingQueue, speechLang, voice);
+    p.setSpeed(speed);
+    void p.togglePlayPause();
+  }, [doc, ensurePlayer, readingQueue, speechLang, speed, voice]);
+
+  const handleSelectSentence = useCallback(
+    (sentenceId: string) => {
+      if (!doc || doc.isScanned || readingQueue.length === 0) return;
+      const p = ensurePlayer();
+      p.setQueue(readingQueue, speechLang, voice);
+      p.setSpeed(speed);
+      void p.playSentenceById(sentenceId);
+    },
+    [doc, ensurePlayer, readingQueue, speechLang, speed, voice],
+  );
+
+  const handleSeekIndex = useCallback(
+    (index: number) => {
+      if (!doc || doc.isScanned || readingQueue.length === 0) return;
+      const p = ensurePlayer();
+      p.setQueue(readingQueue, speechLang, voice);
+      p.setSpeed(speed);
+      void p.playFromIndex(index);
+    },
+    [doc, ensurePlayer, readingQueue, speechLang, speed, voice],
+  );
+
+  const handlePrevSentence = useCallback(() => {
+    if (!doc || doc.isScanned || readingQueue.length === 0) return;
+    const p = ensurePlayer();
+    p.setQueue(readingQueue, speechLang, voice);
+    void p.prevSentence();
+  }, [doc, ensurePlayer, readingQueue, speechLang, voice]);
+
+  const handleNextSentence = useCallback(() => {
+    if (!doc || doc.isScanned || readingQueue.length === 0) return;
+    const p = ensurePlayer();
+    p.setQueue(readingQueue, speechLang, voice);
+    void p.nextSentence();
+  }, [doc, ensurePlayer, readingQueue, speechLang, voice]);
+
+  // Global keyboard shortcuts: Space (play/pause), Left/Right (sentence), [ / ] (speed).
+  useEffect(() => {
+    if (!doc || doc.isScanned) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'SELECT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        handleTogglePlay();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handlePrevSentence();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleNextSentence();
+      } else if (e.key === '[') {
+        e.preventDefault();
+        handleSpeedChange(speed - 0.1);
+      } else if (e.key === ']') {
+        e.preventDefault();
+        handleSpeedChange(speed + 0.1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [doc, handleNextSentence, handlePrevSentence, handleSpeedChange, handleTogglePlay, speed]);
 
   const openDocument = useCallback(
     async (
@@ -150,6 +393,8 @@ export function App() {
     ) => {
       abortRef.current?.abort();
       terminatePdfWorker();
+      playerRef.current?.clearDocumentAudio();
+      speechLangManualRef.current = false;
 
       const controller = new AbortController();
       abortRef.current = controller;
@@ -157,11 +402,13 @@ export function App() {
       setSource(nextSource);
       setDoc(null);
       setView('reader');
+      setAutoScroll(true);
       setErrorMessage(null);
       setFallbackWarning(null);
       setDownloadPercent(null);
       setIsProcessing(true);
       setStatusMessage('');
+      setPlayerState({ ...INITIAL_PLAYER_STATE, speed });
 
       const pdfClient = createPdfWorkerClient();
       pdfClientRef.current = pdfClient;
@@ -247,13 +494,23 @@ export function App() {
         }
       }
     },
-    [analyzerMode, backend, refreshCacheInfo, t.heronFallbackNotice, terminateHeronWorker, terminatePdfWorker],
+    [
+      analyzerMode,
+      backend,
+      refreshCacheInfo,
+      speed,
+      t.heronFallbackNotice,
+      terminateHeronWorker,
+      terminatePdfWorker,
+    ],
   );
 
   const handleCloseDocument = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
     terminatePdfWorker();
+    playerRef.current?.clearDocumentAudio();
+    speechLangManualRef.current = false;
     setSource(null);
     setDoc(null);
     setIsProcessing(false);
@@ -263,7 +520,9 @@ export function App() {
     setErrorMessage(null);
     setSettingsOpen(false);
     setCopied(false);
-  }, [terminatePdfWorker]);
+    setAutoScroll(true);
+    setPlayerState({ ...INITIAL_PLAYER_STATE, speed });
+  }, [speed, terminatePdfWorker]);
 
   const handleLoadFixture = useCallback(
     async (url: string, name: string) => {
@@ -308,10 +567,11 @@ export function App() {
 
   const handleClearModels = useCallback(async () => {
     terminateHeronWorker();
+    disposePlayer();
     await clearDownloadedModelCaches();
     await refreshCacheInfo();
     setStatusMessage(t.modelsCleared);
-  }, [refreshCacheInfo, t.modelsCleared, terminateHeronWorker]);
+  }, [disposePlayer, refreshCacheInfo, t.modelsCleared, terminateHeronWorker]);
 
   const handleAnalyzerChange = useCallback(
     (nextMode: LayoutAnalyzerMode) => {
@@ -326,12 +586,15 @@ export function App() {
   const handleBackendChange = useCallback(
     (nextBackend: ExecutionBackend) => {
       setBackend(nextBackend);
+      disposePlayer();
       if (source && analyzerMode === 'heron') {
         void openDocument(source, analyzerMode, nextBackend);
       }
     },
-    [analyzerMode, openDocument, source],
+    [analyzerMode, disposePlayer, openDocument, source],
   );
+
+  const showPlayer = Boolean(doc && !doc.isScanned);
 
   return (
     <div className="shell">
@@ -437,7 +700,9 @@ export function App() {
             </label>
 
             <label>
-              <span>{t.fontSizeLabel} ({fontSizePx}px)</span>
+              <span>
+                {t.fontSizeLabel} ({fontSizePx}px)
+              </span>
               <input
                 type="range"
                 min={14}
@@ -450,10 +715,7 @@ export function App() {
 
             <label>
               <span>{t.themeLabel}</span>
-              <select
-                value={theme}
-                onChange={(e) => setTheme(e.target.value as 'light' | 'dark')}
-              >
+              <select value={theme} onChange={(e) => setTheme(e.target.value as 'light' | 'dark')}>
                 <option value="light">{t.themeLight}</option>
                 <option value="dark">{t.themeDark}</option>
               </select>
@@ -481,10 +743,11 @@ export function App() {
               </button>
             </div>
           </div>
+          <p className="muted-small shortcuts-hint">{t.shortcutsHint}</p>
         </aside>
       )}
 
-      <main className="main">
+      <main className={`main ${showPlayer ? 'main-with-player' : ''}`}>
         {fallbackWarning && (
           <div className="banner banner-warn" role="status">
             {fallbackWarning}
@@ -499,7 +762,9 @@ export function App() {
 
         {isProcessing && (
           <div className="banner banner-info" data-testid="progress-banner" role="status">
-            <span>{statusMessage || t.processingPages(doc?.processedPages ?? 0, doc?.pageCount ?? 1)}</span>
+            <span>
+              {statusMessage || t.processingPages(doc?.processedPages ?? 0, doc?.pageCount ?? 1)}
+            </span>
             {downloadPercent !== null && (
               <progress max={100} value={downloadPercent} className="progress-bar" />
             )}
@@ -615,12 +880,50 @@ export function App() {
           </div>
         ) : doc ? (
           view === 'reader' ? (
-            <ReaderView doc={doc} fontSizePx={fontSizePx} messages={t} />
+            <ReaderView
+              doc={doc}
+              fontSizePx={fontSizePx}
+              messages={t}
+              onSelectSentence={handleSelectSentence}
+            />
           ) : (
             <LayoutView pages={doc.pagesDebug} totalPageCount={doc.pageCount} messages={t} />
           )
         ) : null}
       </main>
+
+      {showPlayer && (
+        <PlayerBar
+          state={playerState}
+          voice={voice}
+          speechLang={speechLang}
+          skipOptions={skipOptions}
+          showBackToReading={
+            view === 'reader' &&
+            !autoScroll &&
+            (playerState.status === 'playing' ||
+              playerState.status === 'buffering' ||
+              playerState.status === 'paused')
+          }
+          messages={t}
+          onTogglePlay={handleTogglePlay}
+          onPrev={handlePrevSentence}
+          onNext={handleNextSentence}
+          onSeekIndex={handleSeekIndex}
+          onSpeedChange={handleSpeedChange}
+          onVoiceChange={setVoice}
+          onSpeechLangChange={(nextLang) => {
+            speechLangManualRef.current = true;
+            setSpeechLang(nextLang);
+          }}
+          onSkipOptionsChange={setSkipOptions}
+          onBackToReading={() => {
+            setAutoScroll(true);
+            programmaticScrollUntilRef.current = performance.now() + 900;
+            playerRef.current?.scrollToCurrentSentence();
+          }}
+        />
+      )}
     </div>
   );
 }

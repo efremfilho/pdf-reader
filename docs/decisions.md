@@ -93,3 +93,23 @@ We tested `docling.rs-wasm` in Chromium on three synthetic fixtures (`synthetic-
 - `tsc --noEmit`: 0 errors.
 - Vitest: **24/24 unit tests passing** across 6 test files, including **5 verified Markdown snapshots** (`en-1col`, `en-2col`, `en-3col`, `pt-1col`, `pt-2col`) and scanned-PDF detection.
 - Playwright E2E (`tests/e2e/stage1-document.spec.ts`): **passed in 28.3 s** at 360 px viewport covering `HeuristicLayout` (3-column), scanned PDF notice, full 3-page incremental `HeronLayout` (`int8` WASM) reading order + cropped table/figure images + Layout overlay view (`#1..#N`) + Copy Markdown + zero external JS/WASM CDN requests + zero console errors + zero document residue in `localStorage`, `sessionStorage`, `IndexedDB`, and `Cache Storage` after closing the document.
+
+---
+
+## Stage 2 — Synchronized Speech Reading, Custom Highlight & Player (2026-11-28)
+
+### 1. Core Synthesis & Timing Architecture (`src/core/tts/`)
+- **`TtsEngine` abstraction (`src/core/tts/types.ts`, `supertonic-engine.ts`):** Engine-agnostic interface (`load`, `voices`, `synthesize`, `dispose`) backed by Supertonic 3 (`open-world-group/Supertonic-3-ONNX`) in `supertonic.worker.ts` (always synthesized at `1×` speed with automatic clause chunking below 260 chars / 110 chars for `ko`/`ja` and 80 ms inter-chunk pauses).
+- **Silence-Trimmed Word Timing (`src/core/tts/word-timing.ts`):** Scans 10 ms RMS energy frames on the raw Float32 PCM (`detectSpeechBounds`) to trim leading/trailing vocoder silence before distributing active speech time across spoken words weighted by character length + punctuation pause weights (`,`, `;`, `:`, `.`, `!`, `?`, `—`). Maps spoken words back onto `displayText` `WordSpan` indices so skipped citations (`[1, 2]`, `(Smith et al., 2024)`) and URLs never drift or desynchronize word highlighting. Ready to accept native engine timestamps (`applyNativeWordTimings`) for Kokoro in Stage 5.
+- **30-Second Lookahead Queue (`src/core/tts/synthesis-queue.ts`):** Synthesizes one sentence at a time ahead of the active anchor up to ~30 s buffered, caches 16-bit mono WAV clips in memory with bounded LRU eviction (`MAX_CACHED_CLIPS = 80`), and immediately cancels/redirects lookahead on click-to-read, prev/next, voice/lang change, or skip-filter change.
+- **Reading Queue & Skip Toggles (`src/core/tts/reading-queue.ts`):** Filters footnotes, bracket/parenthetical citations, URLs, formulas, and table/figure mode (`summary` / `caption` / `skip`), announcing visuals naturally (e.g. `Table 1...` / `Tabela 1...` without duplicating labels) and estimating elapsed & remaining time dynamically at the active playback rate.
+
+### 2. Playback & Zero-DOM Highlighting (`src/app/`)
+- **Double-Buffered `HTMLAudioElement` (`src/app/audio-controller.ts`):** Alternates two audio elements (`slotA` / `slotB`), preloading sentence `i+1` while sentence `i` plays for an imperceptible seam. Speed changes (`0.5×`–`4.0×` in `0.1` steps + presets `0.8×`–`3×`) apply synchronously via `playbackRate` + `preservesPitch = true` (<10 ms, zero restart, zero re-synthesis).
+- **CSS Custom Highlight API (`src/app/highlight.ts`):** Drives `::highlight(reader-sentence)` and `::highlight(reader-word)` via `requestAnimationFrame` reading `audio.currentTime` directly over sentence `Text` nodes — zero per-word `<span>` elements created in the DOM.
+- **Auto-Scroll & Shortcuts (`src/app/App.tsx`, `PlayerBar.tsx`):** Smoothly centers the active sentence; manual wheel/touch scroll pauses auto-follow and surfaces a floating "Back to reading" / "Voltar para a leitura" button. Global shortcuts: `Space` (play/pause), `←`/`→` (prev/next sentence), `[`/`]` (speed ±0.1×). Small UI/playback preferences only (`pdf-reader:prefs`) persist in `localStorage`; zero document data ever touches storage.
+
+### 3. Verification (Chromium 141 @ 360 px)
+- `tsc --noEmit`: 0 errors.
+- Vitest: **32/32 unit tests passing** across 8 test files (including PCM silence trimming, weighted punctuation word timing, citation/URL alignment, skip filters, and 30 s lookahead queue jump/eviction).
+- Playwright E2E: **2/2 specs passing (1.5 m)** — `stage1-document.spec.ts` (34.9 s) and `stage2-reading.spec.ts` (50.7 s, WASM Supertonic 3 audio playback, CSS Custom Highlight sentence & word active verification, instant speed preset + `]` shortcut, manual scroll "Back to reading", click-to-read jump, skip toggles, `Space` pause, zero external JS/WASM, zero console errors, zero document storage after closing).

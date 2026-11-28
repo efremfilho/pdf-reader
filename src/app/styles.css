@@ -185,6 +185,15 @@ input:focus-visible,
   gap: 12px;
 }
 
+.main-with-player {
+  padding-bottom: 136px;
+}
+
+.shortcuts-hint {
+  max-width: 780px;
+  margin: 10px auto 0;
+}
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -503,9 +512,11 @@ button:disabled {
   margin: 0 0 0.5em;
 }
 
-.reader-footnotes ol {
+.reader-footnotes ol,
+.reader-footnotes .footnote-list {
   margin: 0;
-  padding-left: 1.4em;
+  padding-left: 0;
+  list-style: none;
 }
 
 .scanned-notice {
@@ -591,4 +602,225 @@ button:disabled {
   height: 10px;
   border-radius: 2px;
   flex-shrink: 0;
+}
+
+/* ---------- Synchronized Sentence & Word Highlights (CSS Custom Highlight API) ---------- */
+
+.sentence {
+  cursor: pointer;
+  border-radius: 3px;
+  transition: background-color 120ms ease;
+}
+
+.sentence:hover {
+  background-color: rgba(59, 130, 246, 0.12);
+}
+
+::highlight(reader-sentence) {
+  background-color: rgba(59, 130, 246, 0.16);
+}
+
+::highlight(reader-word) {
+  background-color: rgba(250, 204, 21, 0.65);
+  color: #0f172a;
+}
+
+:root[data-theme='dark'] ::highlight(reader-sentence) {
+  background-color: rgba(96, 165, 250, 0.22);
+}
+
+:root[data-theme='dark'] ::highlight(reader-word) {
+  background-color: rgba(250, 204, 21, 0.85);
+  color: #0f172a;
+}
+
+@supports not selector(::highlight(reader-sentence)) {
+  .sentence[data-active-sentence='true'] {
+    background-color: rgba(59, 130, 246, 0.18);
+  }
+}
+
+/* ---------- Floating Player Dock (responsive down to 360px) ---------- */
+
+.player-dock {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  padding: 8px 10px 10px;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.back-to-reading-btn {
+  pointer-events: auto;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 6px 14px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.2);
+}
+
+.player-card {
+  pointer-events: auto;
+  position: relative;
+  width: 100%;
+  max-width: 760px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 8px 12px 10px;
+  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.player-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  width: min(336px, calc(100vw - 24px));
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.2);
+  z-index: 35;
+}
+
+.speed-presets {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.preset-active {
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.speed-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.skip-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.skip-select-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.82rem;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.skip-select-row select {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font: inherit;
+}
+
+.player-status-line {
+  font-size: 0.78rem;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.player-error {
+  color: var(--err-text);
+}
+
+.player-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.player-scrubber {
+  flex: 1;
+  accent-color: var(--accent);
+  min-width: 0;
+}
+
+.time-label {
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  min-width: 34px;
+  text-align: center;
+}
+
+.player-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.player-transport,
+.player-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.play-btn {
+  min-width: 38px;
+  padding: 6px 12px;
+  border-radius: 999px;
+}
+
+.icon-btn {
+  padding: 5px 8px;
+}
+
+.sentence-count {
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  margin-left: 2px;
+}
+
+.compact-btn {
+  padding: 5px 8px;
+  font-size: 0.78rem;
+}
+
+.btn-active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.compact-select {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 4px 6px;
+  font: inherit;
+  font-size: 0.78rem;
 }

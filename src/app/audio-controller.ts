@@ -1,0 +1,574 @@
+/**
+ * Double-buffered HTMLAudioElement player synchronized with the lookahead
+ * `SynthesisQueue` and `ReaderHighlighter` (`requestAnimationFrame` loop).
+ *
+ * Guarantees:
+ * - Each sentence plays as its own WAV blob -> exact sentence boundaries.
+ * - Next sentence is preloaded in a standby `HTMLAudioElement` -> seamless seam.
+ * - Speed changes (0.5x..4.0x) apply immediately (<10ms) with `preservesPitch = true`
+ *   without restarting or re-synthesizing.
+ * - All object URLs are revoked cleanly on eviction, document close, or dispose.
+ */
+
+import { computePlaybackProgressTimes } from '../core/tts/reading-queue.ts';
+import { SynthesisQueue, type SynthesizedClip } from '../core/tts/synthesis-queue.ts';
+import type { ReadingQueueItem, TtsEngine } from '../core/tts/types.ts';
+import { findActiveWordAtTime } from '../core/tts/word-timing.ts';
+import type { ProgressPayload } from '../core/worker-protocol.ts';
+import { ReaderHighlighter } from './highlight.ts';
+
+export type PlaybackStatus = 'idle' | 'loading-model' | 'buffering' | 'playing' | 'paused';
+
+export interface PlayerSnapshot {
+  status: PlaybackStatus;
+  currentIndex: number;
+  totalSentences: number;
+  activeSentenceId: string | null;
+  activeWord: string | null;
+  speed: number;
+  elapsedSec: number;
+  remainingSec: number;
+  totalSec: number;
+  bufferedCount: number;
+  modelProgressText: string | null;
+  modelDownloadPercent: number | null;
+  error: string | null;
+}
+
+export interface AudioPlayerCallbacks {
+  onStateChange: (snapshot: PlayerSnapshot) => void;
+  onAutoScrollSentence?: (sentenceId: string) => void;
+}
+
+function applyPlaybackRate(audio: HTMLAudioElement, speed: number): void {
+  const clamped = Math.max(0.5, Math.min(4.0, speed));
+  audio.defaultPlaybackRate = clamped;
+  audio.playbackRate = clamped;
+  // Standard + vendor-prefixed pitch preservation flags.
+  const pitchAudio = audio as HTMLAudioElement & {
+    preservesPitch?: boolean;
+    mozPreservesPitch?: boolean;
+    webkitPreservesPitch?: boolean;
+  };
+  pitchAudio.preservesPitch = true;
+  if ('mozPreservesPitch' in pitchAudio) pitchAudio.mozPreservesPitch = true;
+  if ('webkitPreservesPitch' in pitchAudio) pitchAudio.webkitPreservesPitch = true;
+}
+
+export class SynchronizedAudioPlayer {
+  private readonly engine: TtsEngine;
+  private readonly synthQueue: SynthesisQueue;
+  private readonly highlighter: ReaderHighlighter;
+  private readonly callbacks: AudioPlayerCallbacks;
+
+  private audioA: HTMLAudioElement;
+  private audioB: HTMLAudioElement;
+  private activeSlot: 'A' | 'B' = 'A';
+  private standbyKey: string | null = null;
+  private standbyIndex: number = -1;
+
+  private queue: ReadingQueueItem[] = [];
+  private lang = 'en';
+  private voice = 'F1';
+  private speed = 1.0;
+  private status: PlaybackStatus = 'idle';
+  private currentIndex = 0;
+  private activeClip: SynthesizedClip | null = null;
+  private activeWord: string | null = null;
+  private playToken = 0;
+  private rafId: number | null = null;
+  private lastUiTimeUpdate = 0;
+  private autoScrollEnabled = true;
+
+  private modelProgressText: string | null = null;
+  private modelDownloadPercent: number | null = null;
+  private error: string | null = null;
+
+  private blobUrls = new Map<string, string>();
+  private modelLoaded = false;
+
+  constructor(engine: TtsEngine, callbacks: AudioPlayerCallbacks) {
+    this.engine = engine;
+    this.callbacks = callbacks;
+    this.highlighter = new ReaderHighlighter();
+    this.synthQueue = new SynthesisQueue(engine, {
+      onClipReady: (_clip, idx) => {
+        if (idx === this.currentIndex + 1 && (this.status === 'playing' || this.status === 'paused')) {
+          this.preloadStandby(idx);
+        }
+        this.emitState();
+      },
+      onEvict: (cacheKey) => {
+        const url = this.blobUrls.get(cacheKey);
+        if (url) {
+          URL.revokeObjectURL(url);
+          this.blobUrls.delete(cacheKey);
+        }
+      },
+      onError: (err) => {
+        this.error = err.message;
+        if (this.status === 'buffering' || this.status === 'loading-model') {
+          this.status = 'paused';
+        }
+        this.emitState();
+      },
+    });
+
+    this.audioA = new Audio();
+    this.audioB = new Audio();
+    this.audioA.preload = 'auto';
+    this.audioB.preload = 'auto';
+    applyPlaybackRate(this.audioA, this.speed);
+    applyPlaybackRate(this.audioB, this.speed);
+
+    this.audioA.addEventListener('ended', () => {
+      if (this.activeSlot === 'A') void this.handleSentenceEnded();
+    });
+    this.audioB.addEventListener('ended', () => {
+      if (this.activeSlot === 'B') void this.handleSentenceEnded();
+    });
+  }
+
+  private get activeAudio(): HTMLAudioElement {
+    return this.activeSlot === 'A' ? this.audioA : this.audioB;
+  }
+
+  private get standbyAudio(): HTMLAudioElement {
+    return this.activeSlot === 'A' ? this.audioB : this.audioA;
+  }
+
+  setAutoScroll(enabled: boolean): void {
+    this.autoScrollEnabled = enabled;
+    if (enabled && this.activeClip) {
+      this.highlighter.setActiveSentence(this.activeClip.sentenceId, true);
+    }
+  }
+
+  scrollToCurrentSentence(): void {
+    const item = this.queue[this.currentIndex];
+    if (item) {
+      this.highlighter.setActiveSentence(item.sentenceId, true);
+    }
+  }
+
+  setQueue(queue: ReadingQueueItem[], lang: string, voice: string): void {
+    const prevSentenceId = this.queue[this.currentIndex]?.sentenceId ?? null;
+    const voiceOrLangChanged = lang !== this.lang || voice !== this.voice;
+    const wasPlaying = this.status === 'playing' || this.status === 'buffering';
+
+    this.queue = queue;
+    this.lang = lang;
+    this.voice = voice;
+    this.synthQueue.setQueue(queue, lang, voice);
+
+    if (queue.length === 0) {
+      this.stopAndResetPosition();
+      return;
+    }
+
+    // Try to preserve reading position by sentenceId when incremental pages arrive or skip toggles change.
+    if (prevSentenceId) {
+      const sameIdx = queue.findIndex((q) => q.sentenceId === prevSentenceId);
+      if (sameIdx >= 0) {
+        this.currentIndex = sameIdx;
+      } else {
+        this.currentIndex = Math.min(this.currentIndex, queue.length - 1);
+      }
+    } else {
+      this.currentIndex = 0;
+    }
+
+    if (voiceOrLangChanged) {
+      this.standbyKey = null;
+      this.standbyIndex = -1;
+      if (wasPlaying) {
+        void this.playFromIndex(this.currentIndex);
+        return;
+      } else if (this.status === 'paused') {
+        this.activeClip = null;
+        this.activeAudio.pause();
+        this.activeAudio.removeAttribute('src');
+      }
+    }
+
+    if (this.status === 'playing') {
+      this.synthQueue.focusAt(this.currentIndex);
+      this.preloadStandby(this.currentIndex + 1);
+    }
+    this.emitState();
+  }
+
+  /**
+   * Immediately updates playback speed (0.5x..4.0x) without restarting or re-synthesizing.
+   */
+  setSpeed(nextSpeed: number): void {
+    const clamped = Math.round(Math.max(0.5, Math.min(4.0, nextSpeed)) * 10) / 10;
+    this.speed = clamped;
+    applyPlaybackRate(this.audioA, clamped);
+    applyPlaybackRate(this.audioB, clamped);
+    this.emitState();
+  }
+
+  async togglePlayPause(): Promise<void> {
+    if (this.queue.length === 0) return;
+
+    if (this.status === 'playing') {
+      this.pause();
+      return;
+    }
+
+    if (this.status === 'paused' && this.activeClip && this.activeAudio.src) {
+      this.error = null;
+      applyPlaybackRate(this.activeAudio, this.speed);
+      try {
+        await this.activeAudio.play();
+        this.status = 'playing';
+        this.synthQueue.focusAt(this.currentIndex);
+        this.startRafLoop();
+        this.emitState();
+      } catch (err) {
+        this.error = err instanceof Error ? err.message : String(err);
+        this.status = 'paused';
+        this.emitState();
+      }
+      return;
+    }
+
+    await this.playFromIndex(this.currentIndex);
+  }
+
+  pause(): void {
+    this.playToken++;
+    this.activeAudio.pause();
+    this.stopRafLoop();
+    this.synthQueue.pauseLookahead();
+    if (this.status !== 'idle') {
+      this.status = 'paused';
+    }
+    this.emitState();
+  }
+
+  async playSentenceById(sentenceId: string): Promise<void> {
+    const idx = this.queue.findIndex((item) => item.sentenceId === sentenceId);
+    if (idx >= 0) {
+      await this.playFromIndex(idx);
+    }
+  }
+
+  async nextSentence(): Promise<void> {
+    if (this.currentIndex + 1 < this.queue.length) {
+      await this.playFromIndex(this.currentIndex + 1);
+    }
+  }
+
+  async prevSentence(): Promise<void> {
+    if (this.queue.length === 0) return;
+    // If more than 2 seconds into a sentence, restart it; otherwise jump to previous sentence.
+    if (this.activeAudio.currentTime > 2.0 && this.status === 'playing') {
+      this.activeAudio.currentTime = 0;
+      this.emitState();
+      return;
+    }
+    await this.playFromIndex(Math.max(0, this.currentIndex - 1));
+  }
+
+  async playFromIndex(index: number): Promise<void> {
+    if (this.queue.length === 0) return;
+    const clamped = Math.max(0, Math.min(this.queue.length - 1, index));
+    const token = ++this.playToken;
+
+    this.activeAudio.pause();
+    this.stopRafLoop();
+    this.currentIndex = clamped;
+    this.activeWord = null;
+    this.error = null;
+    this.standbyKey = null;
+    this.standbyIndex = -1;
+
+    const item = this.queue[clamped]!;
+    this.highlighter.setActiveSentence(item.sentenceId, this.autoScrollEnabled);
+    if (this.autoScrollEnabled) {
+      this.callbacks.onAutoScrollSentence?.(item.sentenceId);
+    }
+
+    if (!this.modelLoaded) {
+      this.status = 'loading-model';
+      this.emitState();
+      try {
+        await this.engine.load((p: ProgressPayload) => {
+          if (token !== this.playToken) return;
+          if (p.loadedBytes && p.totalBytes) {
+            this.modelDownloadPercent = Math.min(
+              100,
+              Math.round((p.loadedBytes / p.totalBytes) * 100),
+            );
+            const mbLoaded = (p.loadedBytes / 1048576).toFixed(1);
+            const mbTotal = (p.totalBytes / 1048576).toFixed(1);
+            this.modelProgressText = `Supertonic 3: ${mbLoaded} / ${mbTotal} MB`;
+          } else if (p.detail) {
+            this.modelProgressText = `Supertonic 3: ${p.stage} ${p.detail}`;
+          }
+          this.emitState();
+        });
+        this.modelLoaded = true;
+        this.modelProgressText = null;
+        this.modelDownloadPercent = null;
+      } catch (err) {
+        if (token !== this.playToken) return;
+        this.error = err instanceof Error ? err.message : String(err);
+        this.status = 'paused';
+        this.modelProgressText = null;
+        this.modelDownloadPercent = null;
+        this.emitState();
+        return;
+      }
+    }
+
+    if (token !== this.playToken) return;
+
+    this.status = 'buffering';
+    this.emitState();
+
+    try {
+      const clip = await this.synthQueue.ensureAt(clamped);
+      if (token !== this.playToken) return;
+      await this.startClipOnActive(clip, clamped, token);
+    } catch (err) {
+      if (token !== this.playToken) return;
+      this.error = err instanceof Error ? err.message : String(err);
+      this.status = 'paused';
+      this.emitState();
+    }
+  }
+
+  private getOrCreateBlobUrl(clip: SynthesizedClip): string {
+    const existing = this.blobUrls.get(clip.cacheKey);
+    if (existing) return existing;
+    const url = URL.createObjectURL(new Blob([clip.wavBuffer], { type: 'audio/wav' }));
+    this.blobUrls.set(clip.cacheKey, url);
+    return url;
+  }
+
+  private preloadStandby(nextIndex: number): void {
+    const nextItem = this.queue[nextIndex];
+    if (!nextItem) return;
+    const clip = this.synthQueue.getCached(nextItem.sentenceId);
+    if (!clip) return;
+    if (this.standbyKey === clip.cacheKey && this.standbyIndex === nextIndex) return;
+
+    const url = this.getOrCreateBlobUrl(clip);
+    const audio = this.standbyAudio;
+    audio.pause();
+    audio.src = url;
+    applyPlaybackRate(audio, this.speed);
+    audio.load();
+    this.standbyKey = clip.cacheKey;
+    this.standbyIndex = nextIndex;
+  }
+
+  private async startClipOnActive(
+    clip: SynthesizedClip,
+    index: number,
+    token: number,
+  ): Promise<void> {
+    const url = this.getOrCreateBlobUrl(clip);
+    const audio = this.activeAudio;
+    audio.src = url;
+    audio.currentTime = 0;
+    applyPlaybackRate(audio, this.speed);
+
+    this.activeClip = clip;
+    this.currentIndex = index;
+    this.highlighter.setActiveSentence(clip.sentenceId, this.autoScrollEnabled);
+    if (this.autoScrollEnabled) {
+      this.callbacks.onAutoScrollSentence?.(clip.sentenceId);
+    }
+
+    // Start lookahead synthesis and preload standby slot if next clip is already ready.
+    this.synthQueue.focusAt(index);
+    this.preloadStandby(index + 1);
+
+    await audio.play();
+    if (token !== this.playToken) {
+      audio.pause();
+      return;
+    }
+
+    this.status = 'playing';
+    this.startRafLoop();
+    this.emitState();
+  }
+
+  private async handleSentenceEnded(): Promise<void> {
+    const nextIndex = this.currentIndex + 1;
+    if (nextIndex >= this.queue.length) {
+      this.stopRafLoop();
+      this.highlighter.setActiveWord(this.activeClip?.sentenceId ?? '', null);
+      this.status = 'idle';
+      this.activeWord = null;
+      this.emitState();
+      return;
+    }
+
+    const token = this.playToken;
+    const nextItem = this.queue[nextIndex]!;
+    const cachedNext = this.synthQueue.getCached(nextItem.sentenceId);
+
+    // Fast path: standby audio element already preloaded next sentence -> swap seamlessly!
+    if (cachedNext && this.standbyKey === cachedNext.cacheKey && this.standbyIndex === nextIndex) {
+      this.activeSlot = this.activeSlot === 'A' ? 'B' : 'A';
+      this.standbyKey = null;
+      this.standbyIndex = -1;
+      this.activeClip = cachedNext;
+      this.currentIndex = nextIndex;
+      this.activeWord = null;
+      applyPlaybackRate(this.activeAudio, this.speed);
+      this.highlighter.setActiveSentence(cachedNext.sentenceId, this.autoScrollEnabled);
+      if (this.autoScrollEnabled) {
+        this.callbacks.onAutoScrollSentence?.(cachedNext.sentenceId);
+      }
+      this.synthQueue.focusAt(nextIndex);
+      this.preloadStandby(nextIndex + 1);
+
+      try {
+        await this.activeAudio.play();
+        if (token !== this.playToken) {
+          this.activeAudio.pause();
+          return;
+        }
+        this.status = 'playing';
+        this.startRafLoop();
+        this.emitState();
+      } catch (err) {
+        this.error = err instanceof Error ? err.message : String(err);
+        this.status = 'paused';
+        this.emitState();
+      }
+      return;
+    }
+
+    // Slow path: next sentence is still synthesizing -> await it and play immediately.
+    this.stopRafLoop();
+    this.status = 'buffering';
+    this.currentIndex = nextIndex;
+    this.highlighter.setActiveSentence(nextItem.sentenceId, this.autoScrollEnabled);
+    this.emitState();
+
+    try {
+      const clip = await this.synthQueue.ensureAt(nextIndex);
+      if (token !== this.playToken) return;
+      await this.startClipOnActive(clip, nextIndex, token);
+    } catch (err) {
+      if (token !== this.playToken) return;
+      this.error = err instanceof Error ? err.message : String(err);
+      this.status = 'paused';
+      this.emitState();
+    }
+  }
+
+  private startRafLoop(): void {
+    this.stopRafLoop();
+    const tick = (now: number) => {
+      if (this.status !== 'playing' || !this.activeClip) {
+        this.rafId = null;
+        return;
+      }
+
+      const t = this.activeAudio.currentTime;
+      const word = findActiveWordAtTime(this.activeClip.words, t);
+      this.highlighter.setActiveWord(this.activeClip.sentenceId, word);
+
+      const wordText = word?.text ?? null;
+      if (wordText !== this.activeWord || now - this.lastUiTimeUpdate >= 250) {
+        this.activeWord = wordText;
+        this.lastUiTimeUpdate = now;
+        this.emitState();
+      }
+
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  private stopRafLoop(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  private stopAndResetPosition(): void {
+    this.playToken++;
+    this.stopRafLoop();
+    this.audioA.pause();
+    this.audioB.pause();
+    this.audioA.removeAttribute('src');
+    this.audioB.removeAttribute('src');
+    this.audioA.load();
+    this.audioB.load();
+    this.standbyKey = null;
+    this.standbyIndex = -1;
+    this.activeClip = null;
+    this.activeWord = null;
+    this.currentIndex = 0;
+    this.status = 'idle';
+    this.highlighter.clear();
+    this.emitState();
+  }
+
+  /**
+   * Releases all document audio buffers and revokes every object URL when
+   * closing a document (while keeping the loaded TTS worker warm if reused).
+   */
+  clearDocumentAudio(): void {
+    this.stopAndResetPosition();
+    this.synthQueue.clearAll();
+    this.queue = [];
+    for (const url of this.blobUrls.values()) {
+      URL.revokeObjectURL(url);
+    }
+    this.blobUrls.clear();
+    this.error = null;
+    this.emitState();
+  }
+
+  dispose(): void {
+    this.clearDocumentAudio();
+    this.engine.dispose();
+  }
+
+  private emitState(): void {
+    const realDurations = this.synthQueue.getRealDurationsMap();
+    const curAudioTime =
+      this.activeClip && this.activeAudio.src ? this.activeAudio.currentTime : 0;
+    const times = computePlaybackProgressTimes(
+      this.queue,
+      this.currentIndex,
+      curAudioTime,
+      realDurations,
+      this.speed,
+    );
+
+    let bufferedCount = 0;
+    for (let i = this.currentIndex; i < this.queue.length; i++) {
+      if (this.synthQueue.getCached(this.queue[i]!.sentenceId)) bufferedCount++;
+      else break;
+    }
+
+    this.callbacks.onStateChange({
+      status: this.status,
+      currentIndex: this.currentIndex,
+      totalSentences: this.queue.length,
+      activeSentenceId: this.queue[this.currentIndex]?.sentenceId ?? null,
+      activeWord: this.activeWord,
+      speed: this.speed,
+      elapsedSec: times.elapsedSec,
+      remainingSec: times.remainingSec,
+      totalSec: times.totalSec,
+      bufferedCount,
+      modelProgressText: this.modelProgressText,
+      modelDownloadPercent: this.modelDownloadPercent,
+      error: this.error,
+    });
+  }
+}

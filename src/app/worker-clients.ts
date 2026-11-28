@@ -4,6 +4,7 @@
  */
 
 import type { PdfExtractionAdapter } from '../core/document-pipeline.ts';
+import type { SupertonicWorkerAdapter } from '../core/tts/supertonic-engine.ts';
 import type { BBox, PageExtract } from '../core/types.ts';
 import type {
   LayoutWorkerRequest,
@@ -199,7 +200,7 @@ export function createHeronWorkerClient() {
   };
 }
 
-export function createSupertonicWorkerClient() {
+export function createSupertonicWorkerClient(): SupertonicWorkerAdapter {
   const rpc = new RpcWorker<TtsWorkerRequest, TtsWorkerResponse>(
     () =>
       new Worker(new URL('../core/workers/supertonic.worker.ts', import.meta.url), {
@@ -207,18 +208,24 @@ export function createSupertonicWorkerClient() {
       }),
   );
   return {
-    init(
-      backend: 'webgpu' | 'wasm',
-      onProgress?: (p: ProgressPayload) => void,
-    ) {
-      return rpc.call(
+    async init(backend: 'webgpu' | 'wasm', onProgress?: (p: ProgressPayload) => void) {
+      const res = await rpc.call(
         { id: makeId(), type: 'tts:init', backend, appBaseUrl: getAppBaseUrl() },
         [],
         onProgress,
       );
+      if (res.type !== 'tts:ready') {
+        throw new Error('Unexpected response to tts:init');
+      }
+      return {
+        actualBackend: res.actualBackend,
+        dtypeDescription: res.dtypeDescription,
+        downloadBytes: res.downloadBytes,
+        loadMs: res.loadMs,
+      };
     },
-    synthesize(text: string, lang: string, voice = 'F1', numInferenceSteps = 5) {
-      return rpc.call({
+    async synthesize(text: string, lang: string, voice = 'F1', numInferenceSteps = 5) {
+      const res = await rpc.call({
         id: makeId(),
         type: 'tts:synthesize',
         text,
@@ -227,6 +234,17 @@ export function createSupertonicWorkerClient() {
         numInferenceSteps,
         speed: 1.0,
       });
+      if (res.type !== 'tts:audio') {
+        throw new Error('Unexpected response to tts:synthesize');
+      }
+      return {
+        pcm: new Float32Array(res.pcm),
+        sampleRate: res.sampleRate,
+        audioDurationSec: res.audioDurationSec,
+        synthMs: res.synthMs,
+        rtf: res.rtf,
+        wordTimings: res.wordTimings,
+      };
     },
     terminate: () => rpc.terminate(),
   };

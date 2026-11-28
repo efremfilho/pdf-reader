@@ -112,7 +112,7 @@ test('Stage 1 document pipeline (Heuristic + Heron WASM), Layout view, Scanned P
   await expect(page.getByTestId('empty-screen')).toBeVisible();
 
   const storageCheck = await page.evaluate(async () => {
-    const lsKeys = Object.keys(localStorage);
+    const lsEntries = Object.keys(localStorage).map((k) => [k, localStorage.getItem(k) ?? '']);
     const ssKeys = Object.keys(sessionStorage);
     const dbs = indexedDB.databases ? await indexedDB.databases() : [];
     const cacheNames = typeof caches !== 'undefined' ? await caches.keys() : [];
@@ -125,10 +125,16 @@ test('Stage 1 document pipeline (Heuristic + Heron WASM), Layout view, Scanned P
         }
       }
     }
-    return { lsKeys, ssKeys, dbNames: dbs.map((d) => d.name), docUrlsInCache };
+    return { lsEntries, ssKeys, dbNames: dbs.map((d) => d.name), docUrlsInCache };
   });
 
-  expect(storageCheck.lsKeys).toEqual([]);
+  // Only small UI/playback preferences (`pdf-reader:prefs`) may exist; zero document data anywhere.
+  for (const [key, val] of storageCheck.lsEntries) {
+    expect(key).toBe('pdf-reader:prefs');
+    expect(val).not.toContain('synthetic-');
+    expect(val).not.toContain('.pdf');
+    expect(val).not.toContain('Neural Reading Order');
+  }
   expect(storageCheck.ssKeys).toEqual([]);
   expect(storageCheck.dbNames).toEqual([]);
   expect(storageCheck.docUrlsInCache).toEqual([]);

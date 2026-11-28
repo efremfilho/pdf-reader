@@ -176,6 +176,7 @@ export type TtsWorkerResponse =
       audioDurationSec: number;
       synthMs: number;
       rtf: number;
+      wordTimings?: Array<{ word: string; startSec: number; endSec: number }>;
     }
   | {
       id: number;

@@ -1,0 +1,150 @@
+/**
+ * Zero-DOM-overhead sentence & word highlighting using the CSS Custom Highlight API
+ * (`::highlight(reader-sentence)` and `::highlight(reader-word)`).
+ * Falls back gracefully to a sentence-level data attribute on browsers without `CSS.highlights`.
+ */
+
+import type { WordSpan } from '../core/types.ts';
+
+const SENTENCE_HIGHLIGHT_NAME = 'reader-sentence';
+const WORD_HIGHLIGHT_NAME = 'reader-word';
+
+interface CssHighlightsRegistry {
+  set(name: string, highlight: unknown): void;
+  delete(name: string): boolean;
+}
+
+function getCssHighlights(): CssHighlightsRegistry | null {
+  if (typeof CSS === 'undefined' || !('highlights' in CSS)) return null;
+  return (CSS as unknown as { highlights?: CssHighlightsRegistry }).highlights ?? null;
+}
+
+function createHighlight(range: Range): unknown | null {
+  const Ctor = (globalThis as unknown as { Highlight?: new (...ranges: AbstractRange[]) => unknown })
+    .Highlight;
+  if (!Ctor) return null;
+  return new Ctor(range);
+}
+
+export class ReaderHighlighter {
+  private activeSentenceEl: HTMLElement | null = null;
+  private activeSentenceId: string | null = null;
+  private activeWordKey: string | null = null;
+
+  /**
+   * Highlights the sentence element matching `sentenceId` and optionally scrolls
+   * it smoothly to the center of the viewport when auto-follow is enabled.
+   */
+  setActiveSentence(sentenceId: string | null, autoScroll: boolean): HTMLElement | null {
+    if (this.activeSentenceId === sentenceId && this.activeSentenceEl?.isConnected) {
+      return this.activeSentenceEl;
+    }
+
+    if (this.activeSentenceEl) {
+      delete this.activeSentenceEl.dataset.activeSentence;
+      this.activeSentenceEl.removeAttribute('aria-current');
+      this.activeSentenceEl = null;
+    }
+    this.activeSentenceId = sentenceId;
+    this.activeWordKey = null;
+
+    const registry = getCssHighlights();
+    registry?.delete(WORD_HIGHLIGHT_NAME);
+
+    if (!sentenceId) {
+      registry?.delete(SENTENCE_HIGHLIGHT_NAME);
+      return null;
+    }
+
+    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(sentenceId) : sentenceId;
+    const el = document.querySelector<HTMLElement>(`[data-sentence-id="${escaped}"]`);
+    if (!el) {
+      registry?.delete(SENTENCE_HIGHLIGHT_NAME);
+      return null;
+    }
+
+    el.dataset.activeSentence = 'true';
+    el.setAttribute('aria-current', 'location');
+    this.activeSentenceEl = el;
+
+    if (registry) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const hl = createHighlight(range);
+      if (hl) registry.set(SENTENCE_HIGHLIGHT_NAME, hl);
+    }
+
+    if (autoScroll) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+
+    return el;
+  }
+
+  /**
+   * Highlights the active word inside the currently highlighted sentence using
+   * a `Range` over its `Text` node (zero extra DOM elements per word).
+   */
+  setActiveWord(sentenceId: string, word: WordSpan | null): void {
+    const key = word ? `${sentenceId}:${word.charStart}:${word.charEnd}` : null;
+    if (key === this.activeWordKey) return;
+    this.activeWordKey = key;
+
+    const registry = getCssHighlights();
+    if (!word) {
+      registry?.delete(WORD_HIGHLIGHT_NAME);
+      if (this.activeSentenceEl) delete this.activeSentenceEl.dataset.activeWord;
+      return;
+    }
+
+    let el = this.activeSentenceEl;
+    if (!el || !el.isConnected || this.activeSentenceId !== sentenceId) {
+      el = this.setActiveSentence(sentenceId, false);
+    }
+    if (!el) return;
+
+    el.dataset.activeWord = word.text;
+
+    if (!registry) return;
+    const textNode = findFirstTextNode(el);
+    if (!textNode) return;
+    const maxLen = textNode.data.length;
+    const start = Math.max(0, Math.min(maxLen, word.charStart));
+    const end = Math.max(start, Math.min(maxLen, word.charEnd));
+    if (end <= start) {
+      registry.delete(WORD_HIGHLIGHT_NAME);
+      return;
+    }
+
+    const range = document.createRange();
+    range.setStart(textNode, start);
+    range.setEnd(textNode, end);
+    const hl = createHighlight(range);
+    if (hl) {
+      registry.set(WORD_HIGHLIGHT_NAME, hl);
+    }
+  }
+
+  clear(): void {
+    if (this.activeSentenceEl) {
+      delete this.activeSentenceEl.dataset.activeSentence;
+      delete this.activeSentenceEl.dataset.activeWord;
+      this.activeSentenceEl.removeAttribute('aria-current');
+      this.activeSentenceEl = null;
+    }
+    this.activeSentenceId = null;
+    this.activeWordKey = null;
+    const registry = getCssHighlights();
+    registry?.delete(SENTENCE_HIGHLIGHT_NAME);
+    registry?.delete(WORD_HIGHLIGHT_NAME);
+  }
+}
+
+function findFirstTextNode(el: Node): Text | null {
+  for (const child of el.childNodes) {
+    if (child.nodeType === Node.TEXT_NODE) return child as Text;
+    const nested = findFirstTextNode(child);
+    if (nested) return nested;
+  }
+  return null;
+}

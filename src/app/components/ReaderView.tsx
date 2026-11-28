@@ -6,19 +6,10 @@ interface ReaderViewProps {
   doc: Doc;
   fontSizePx: number;
   messages: UiMessages;
+  onSelectSentence?: (sentenceId: string) => void;
 }
 
-function renderSentences(block: Block) {
-  if (block.sentences.length === 0) return block.text;
-  return block.sentences.map((s, idx) => (
-    <span key={s.id} className="sentence" data-sentence-id={s.id}>
-      {s.displayText}
-      {idx < block.sentences.length - 1 ? ' ' : ''}
-    </span>
-  ));
-}
-
-export function ReaderView({ doc, fontSizePx, messages }: ReaderViewProps) {
+export function ReaderView({ doc, fontSizePx, messages, onSelectSentence }: ReaderViewProps) {
   // Build ephemeral object URLs for cropped figures/tables and revoke cleanly on change/unmount.
   const imageUrls = useMemo(() => {
     const map = new Map<string, string>();
@@ -41,6 +32,23 @@ export function ReaderView({ doc, fontSizePx, messages }: ReaderViewProps) {
     };
   }, [imageUrls]);
 
+  const renderSentences = (block: Block, fallbackText?: string) => {
+    if (block.sentences.length === 0) {
+      return fallbackText ?? block.text;
+    }
+    return block.sentences.map((s, idx) => (
+      <span
+        key={s.id}
+        className="sentence"
+        data-sentence-id={s.id}
+        onClick={() => onSelectSentence?.(s.id)}
+      >
+        {s.displayText}
+        {idx < block.sentences.length - 1 ? ' ' : ''}
+      </span>
+    ));
+  };
+
   if (doc.isScanned) {
     return (
       <section className="reader-surface scanned-notice" data-testid="scanned-notice" role="alert">
@@ -62,7 +70,7 @@ export function ReaderView({ doc, fontSizePx, messages }: ReaderViewProps) {
       <ul key={`list-${keySuffix}`} className="reader-list">
         {items.map((item) => (
           <li key={item.id} data-block-id={item.id}>
-            {item.text.replace(/^[-•*▪◦‣]\s+/, '')}
+            {renderSentences(item)}
           </li>
         ))}
       </ul>,
@@ -126,7 +134,7 @@ export function ReaderView({ doc, fontSizePx, messages }: ReaderViewProps) {
       case 'code':
         elements.push(
           <pre key={block.id} className="reader-code" data-block-id={block.id}>
-            <code>{block.text}</code>
+            <code>{renderSentences(block)}</code>
           </pre>,
         );
         break;
@@ -134,13 +142,14 @@ export function ReaderView({ doc, fontSizePx, messages }: ReaderViewProps) {
       case 'formula':
         elements.push(
           <div key={block.id} className="reader-formula" data-block-id={block.id}>
-            {block.text}
+            {renderSentences(block)}
           </div>,
         );
         break;
 
       case 'table': {
         const imgUrl = imageUrls.get(block.id);
+        const visualSentenceId = block.sentences[0]?.id ?? `${block.id}-visual`;
         elements.push(
           <figure key={block.id} className="reader-visual" data-block-id={block.id} data-block-type="table">
             {imgUrl ? (
@@ -171,7 +180,17 @@ export function ReaderView({ doc, fontSizePx, messages }: ReaderViewProps) {
                 </div>
               </details>
             )}
-            {block.caption && <figcaption className="visual-caption">{block.caption}</figcaption>}
+            {block.caption && (
+              <figcaption className="visual-caption">
+                <span
+                  className="sentence"
+                  data-sentence-id={visualSentenceId}
+                  onClick={() => onSelectSentence?.(visualSentenceId)}
+                >
+                  {block.caption}
+                </span>
+              </figcaption>
+            )}
             {block.summary && <p className="ai-summary">{block.summary}</p>}
           </figure>,
         );
@@ -180,12 +199,23 @@ export function ReaderView({ doc, fontSizePx, messages }: ReaderViewProps) {
 
       case 'figure': {
         const imgUrl = imageUrls.get(block.id);
+        const visualSentenceId = block.sentences[0]?.id ?? `${block.id}-visual`;
         elements.push(
           <figure key={block.id} className="reader-visual" data-block-id={block.id} data-block-type="figure">
             {imgUrl ? (
               <img src={imgUrl} alt={block.caption || 'Figure'} className="visual-crop" />
             ) : null}
-            {block.caption && <figcaption className="visual-caption">{block.caption}</figcaption>}
+            {block.caption && (
+              <figcaption className="visual-caption">
+                <span
+                  className="sentence"
+                  data-sentence-id={visualSentenceId}
+                  onClick={() => onSelectSentence?.(visualSentenceId)}
+                >
+                  {block.caption}
+                </span>
+              </figcaption>
+            )}
             {block.summary && <p className="ai-summary">{block.summary}</p>}
           </figure>,
         );
@@ -208,13 +238,13 @@ export function ReaderView({ doc, fontSizePx, messages }: ReaderViewProps) {
         <section className="reader-footnotes" aria-label={messages.footnotesHeading}>
           <hr />
           <h3>{messages.footnotesHeading}</h3>
-          <ol>
+          <ul className="footnote-list">
             {footnotes.map((fn) => (
               <li key={fn.id} data-block-id={fn.id}>
-                {fn.text.replace(/^\d+[.)]\s+/, '')}
+                {renderSentences(fn)}
               </li>
             ))}
-          </ol>
+          </ul>
         </section>
       )}
     </article>
