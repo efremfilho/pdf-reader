@@ -1,0 +1,112 @@
+/**
+ * DOM-free core data model shared across PDF extraction, layout analysis,
+ * Markdown export, synchronized reading, and audio export.
+ */
+
+export type ExecutionBackend = 'webgpu' | 'wasm';
+
+/** Axis-aligned bounding box in top-left PDF point coordinates. */
+export interface BBox {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/** The 17 canonical Docling Heron layout classes. */
+export const HERON_LABELS = [
+  'caption',
+  'footnote',
+  'formula',
+  'list_item',
+  'page_footer',
+  'page_header',
+  'picture',
+  'section_header',
+  'table',
+  'text',
+  'title',
+  'document_index',
+  'code',
+  'checkbox_selected',
+  'checkbox_unselected',
+  'form',
+  'key_value_region',
+] as const;
+
+export type LayoutLabel = (typeof HERON_LABELS)[number];
+
+export interface LayoutRegion {
+  label: LayoutLabel;
+  score: number;
+  bbox: BBox;
+}
+
+export interface PdfTextItem {
+  text: string;
+  bbox: BBox;
+  fontName: string;
+  fontSize: number;
+  /** True when text orientation is vertical (e.g. arXiv side margin stamp). */
+  isVertical: boolean;
+  hasEOL: boolean;
+}
+
+export interface PageExtract {
+  pageIndex: number;
+  width: number;
+  height: number;
+  textItems: PdfTextItem[];
+  renderScale: number;
+  imageWidth: number;
+  imageHeight: number;
+  /** RGBA pixel buffer from rendered page canvas. */
+  rgba: Uint8ClampedArray;
+}
+
+export type BlockType =
+  | 'title'
+  | 'heading'
+  | 'paragraph'
+  | 'list_item'
+  | 'table'
+  | 'figure'
+  | 'footnote'
+  | 'formula'
+  | 'code';
+
+export interface WordSpan {
+  text: string;
+  charStart: number;
+  charEnd: number;
+  startSec?: number;
+  endSec?: number;
+}
+
+export interface Sentence {
+  id: string;
+  displayText: string;
+  spokenText: string;
+  words: WordSpan[];
+  durationSec?: number;
+}
+
+export interface Block {
+  id: string;
+  type: BlockType;
+  level?: number;
+  pageIndex: number;
+  bbox: BBox;
+  text: string;
+  caption?: string;
+  tableRows?: string[][];
+  croppedImage?: Uint8Array;
+  summary?: string;
+  sentences: Sentence[];
+}
+
+export interface Doc {
+  language: string;
+  pageCount: number;
+  blocks: Block[];
+}

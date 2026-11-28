@@ -1,0 +1,70 @@
+# Technical Decisions & Measurements
+
+All architectural decisions, verified model/package selections, and real-browser benchmark measurements are recorded chronologically in this document.
+
+---
+
+## Stage 0 — Foundation & Isolated Browser Proofs (2026-11-27)
+
+### 1. Environment & Verification Context
+
+- **Browser tested:** Chromium `141.0.7390.37` (Playwright) against the production Vite static build (`vite build` + `vite preview`, `base: './'`, strict CSP `<meta>`).
+- **Hardware note:** This build/test host is a Linux CPU-only VM (`/sys/class/drm/card0/device -> vgem`, no physical GPU).
+  - **WASM numbers** are real single-threaded CPU WebAssembly measurements (matching GitHub Pages without COOP/COEP headers).
+  - **WebGPU runs** executed on Chromium's **Google SwiftShader** software Vulkan adapter (`vendor: "google"`, `architecture: "swiftshader"`, without `shader-f16`). This validates the full WebGPU codepath, model loading, ONNX tensor schemas, and output parity end-to-end, while WebGPU latency reflects software emulation rather than physical desktop GPU hardware.
+  - Because software WebGPU is ~35× slower than WASM, the app's auto-detector treats fallback/software WebGPU adapters (`swiftshader`, `llvmpipe`, `lavapipe`, `isFallbackAdapter`) as unavailable and defaults automatically to WASM (still allowing manual WebGPU selection).
+
+### 2. Verified Libraries, Models & Critical Runtime Findings
+
+| Component | Chosen Package / Model | Key Finding from Real Browser Verification |
+| --- | --- | --- |
+| **PDF** | `pdfjs-dist@6.5.438` (`legacy/build/pdf.mjs` + `legacy/build/pdf.worker.min.mjs`) | The modern build uses ES2026 `Map.prototype.getOrInsertComputed`, which fails on Chromium 141. Switching to `pdfjs-dist/legacy/build` resolves this cleanly across Chrome/Edge/Firefox/Safari. Running inside a dedicated `pdf.worker.ts` logs `Setting up fake worker.` (no nested sub-worker), keeps the UI thread unblocked, and renders crisp pixels to `OffscreenCanvas` (139,660 non-white pixels on page 1 at `2×` scale). |
+| **ONNX Runtime** | `onnxruntime-web@1.31.1` (and nested `1.31.0-dev` for Transformers.js v4) | Uses `onnxruntime-web/webgpu` (native WebGPU EP, **not** deprecated JSEP whose `AveragePool` lacks `ceil_mode` required by Heron) and `onnxruntime-web/wasm` for WASM. All `.wasm`/`.mjs` runtimes are copied into self-hosted `ort/` and `ort-tf/` at build time — **0 external JS/WASM CDN requests**. |
+| **Layout (Heron WebGPU)** | `docling-project/docling-layout-heron-onnx` (`model.onnx`, fp32, Apache-2.0, **163.3 MiB / 171.2 MB**) | Official ONNX export embeds `/255` rescaling and RT-DETRv2 post-processing in-graph: inputs are `uint8` `[1, 3, 640, 640]` + `orig_target_sizes` (`int64` `[1, 2]`), outputs are `labels`, `boxes`, `scores`. Passing `[640, 640]` as `orig_target_sizes` eliminates `[W, H]` vs `[H, W]` ambiguity before rescaling to PDF points. |
+| **Layout (Heron WASM)** | `pivozavrus/docling-rs-models` (`layout_heron_int8.onnx`, int8, MIT / Apache-2.0 upstream, **65.4 MiB / 68.5 MB**) | Same quantized graph shipped by `docling.rs`'s official browser demo. Takes `float32` `[1, 3, 640, 640]` (`[0, 1]`) and outputs raw `logits` + `pred_boxes`. Used **strictly on WASM** (never on WebGPU where QDQ diverges). Detected the **exact same 18 regions** as fp32 WebGPU on `synthetic-en-2col.pdf` within ±0–1 pt! |
+| **TTS (Supertonic 3)** | `open-world-group/Supertonic-3-ONNX` via `@huggingface/transformers@4.3.2` (Open RAIL-M, unchanged weights from `Supertone/supertonic-3`) | Transformers.js v4 export supports all 31 languages (`<pt>`, `<en>`) and 10 voices (`F1`–`F5`, `M1`–`M5`) at 44.1 kHz mono. Checks `adapter.features.has('shader-f16')` on WebGPU: uses `fp16` (~200 MB) when supported and falls back cleanly to `fp32` (~380 MiB) when `shader-f16` is absent. On WASM, uses `{ text_encoder: 'fp32', latent_denoiser: 'q8', voice_decoder: 'fp32' }` (**197.8 MiB / ~207 MB**). |
+
+### 3. Stage 0 Benchmark Measurements (Chromium 141)
+
+#### Proof 1 — `pdf.js` Worker (`synthetic-en-2col.pdf`, 3 pages, Page 1 @ `2×` scale = `1191 × 1684 px`)
+- Extracted **42 text items** with PDF-point bounding boxes + full RGBA raster (`139,660` non-white pixels) in **148–190 ms**.
+
+#### Proof 2 — Docling Heron ONNX Layout (Page 1 of `synthetic-en-2col.pdf`, 18 regions detected)
+
+| Backend & Precision | Download Size | Cold Download | Session Init | Preprocess | Inference (Cold / Cached) | Regions Detected |
+| --- | --- | --- | --- | --- | --- | --- |
+| **WASM (`int8`, 1 thread)** | **65.4 MiB** (68.5 MB) | 6.69 s | 1.17–1.24 s | 11–16 ms | **2.33 s / 2.52 s** | 18 (92–99% conf.) |
+| **WebGPU (`fp32`, SwiftShader SW\*)** | **163.3 MiB** (171.2 MB) | 61.5 s | 1.37–1.42 s | 16–19 ms | 68.8 s / 67.1 s *(SW GPU\*)* | 18 (identical boxes ±1 pt) |
+
+#### Proof 3 — Supertonic 3 Neural TTS (`F1`, 5 inference steps, 44.1 kHz mono)
+- Portuguese test sentence (`pt`): *"Olá! Este leitor de PDF roda cem por cento no navegador com voz neural local."* → **7.12 s** audio
+- English test sentence (`en`): *"Hello! This PDF reader runs entirely in your browser with local neural speech."* → **6.41 s** audio
+
+| Backend & Dtype | Download Size | Cold Load | Cached Load | TTFA (Cold / Cached) | PT Synth / RTF | EN Synth / RTF |
+| --- | --- | --- | --- | --- | --- | --- |
+| **WASM (`fp32` enc/voc + `q8` denoiser, 1 thread)** | **197.8 MiB** (~207 MB) | 39.12 s | **2.20 s** | 42.93 s / **5.90 s** | 3.65 s / **0.512** | 3.22 s / **0.502** |
+| **WebGPU (`fp32`, SwiftShader SW\*, no `shader-f16`)** | **379.9 MiB** (~398 MB) | 83.69 s | *(incognito quota\*)* | 211.52 s / — | 127.78 s / 17.94 *(SW\*)* | 125.47 s / 19.58 *(SW\*)* |
+
+> \* **Note on SwiftShader & hardware WebGPU:** On a physical desktop GPU with `shader-f16` (Apple Silicon, Intel Iris/Arc, AMD, NVIDIA), Supertonic 3 downloads only ~200 MB (`fp16`) and Heron `fp32` + Supertonic `fp16` run far faster than 1-thread WASM. Even on **1-thread WASM without COOP/COEP**, Supertonic 3 achieves **RTF ~0.50–0.51 (~2× faster than real-time)** and **cached TTFA of 5.90 s** (well inside the 10-second acceptance criterion!).
+> \* **Note on incognito Cache Storage quota:** Headless Playwright incognito profiles cap Cache Storage around ~300 MiB (hence `QuotaExceededError` only when caching the 380 MiB `fp32` Supertonic fallback on a non-`shader-f16` adapter; WASM's 263.1 MiB total for Heron + Supertonic fits cleanly even inside incognito).
+
+#### Network & Privacy Verification
+- Observed network hosts across all runs: `127.0.0.1`, `huggingface.co`, `us.aws.cdn.hf.co`.
+- External scripts or `.wasm` requests: **0**.
+- After "Close document": `localStorage`, `sessionStorage`, `IndexedDB`, and document URLs in `Cache Storage` are all empty (verified by automated Playwright test).
+
+### 4. Evaluation of `docling.rs-wasm` (`v2.89.1`, MIT)
+
+We tested `docling.rs-wasm` in Chromium on three synthetic fixtures (`synthetic-en-2col.pdf`, `synthetic-pt-2col.pdf`, `synthetic-en-3col.pdf`):
+- **`convert(bytes, filename, 'md')` (text-layer-only, 30–40 ms):** Fast, but emits flat paragraphs with headers/footers/arXiv stamps intact and broken tables/columns (as documented by `docling.rs`).
+- **`DigitalConverter` + Heron ONNX (`~4.4 s` for 2 passes on page 1 in WASM):**
+  - **Strengths:** Accurately ordered 2-column EN, 2-column PT, and 3-column EN; stripped repeating page headers, footers, and the rotated arXiv side stamp; merged cross-column paragraphs; dehyphenated Portuguese (`proces-samento` → `processamento`); and reconstructed GFM Markdown tables cleanly.
+  - **Trade-offs against our app requirements:**
+    1. **Bundle size:** Adds **16.06 MB raw (~5.0 MB gzipped)** of `docling_wasm_bg.wasm` to the static bundle and future Chrome extension.
+    2. **Non-incremental API:** `DigitalConverter` only emits the document on `finish()`, which resets internal state — conflicting with our requirement to publish page 1 immediately so reading can start before later pages finish, while still merging cross-page continuations.
+    3. **Model schema lock-in:** `DigitalConverter` requires raw `(logits, pred_boxes)` Heron tensors (`docling.rs` custom export) rather than the official `docling-project/docling-layout-heron-onnx` (`labels`, `boxes`, `scores`), and still requires our own `HeuristicLayout` fallback + layout debug overlay + heading level hierarchy (`#`–`####`) + footnote-at-end placement.
+
+**Recommendation for Stage 1:** Implement our lightweight, zero-WASM-overhead `src/core/layout/` pipeline (`HeuristicLayout` + `HeronLayout` using `pdfjs-dist` text items + our verified dual-schema Heron worker, recursive XY-cut, geometric table grid reconstruction, and incremental page-by-page emission), and remove `docling.rs-wasm` from `package.json` in Stage 1 to save **~5 MB gzipped** from the web app and future Chrome Extension. (Open for confirmation before starting Stage 1.)
+
+### 5. Follow-up Optimization Note for Stage 1
+- Prune unused ONNX Runtime WASM variants (such as deprecated `jsep` and duplicate bundled copies) from `dist/ort/` and `dist/ort-tf/` once we consolidate on a single ORT version or explicit `wasmPaths` mapping, keeping the GitHub Pages deployment lean.

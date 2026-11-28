@@ -1,0 +1,111 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import react from '@vitejs/plugin-react';
+import { defineConfig, type Plugin } from 'vite';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Copies ONNX Runtime Web WASM/MJS runtime assets into `public/ort` (and
+ * `public/ort-tf` if `@huggingface/transformers` nests a different ORT build)
+ * so every JS and WASM file is bundled locally with zero runtime CDN fetches.
+ */
+function copyOnnxRuntimeAssets(): Plugin {
+  const copyOrtDir = (srcDir: string, destDir: string) => {
+    if (!fs.existsSync(srcDir)) return;
+    fs.mkdirSync(destDir, { recursive: true });
+    for (const file of fs.readdirSync(srcDir)) {
+      if (
+        (file.startsWith('ort-wasm') && (file.endsWith('.wasm') || file.endsWith('.mjs'))) ||
+        file === 'ort.webgpu.min.mjs' ||
+        file === 'ort.wasm.min.mjs'
+      ) {
+        fs.copyFileSync(path.join(srcDir, file), path.join(destDir, file));
+      }
+    }
+  };
+
+  const sync = () => {
+    const rootOrt = path.resolve(__dirname, 'node_modules/onnxruntime-web/dist');
+    const nestedTfOrt = path.resolve(
+      __dirname,
+      'node_modules/@huggingface/transformers/node_modules/onnxruntime-web/dist',
+    );
+    copyOrtDir(rootOrt, path.resolve(__dirname, 'public/ort'));
+    if (fs.existsSync(nestedTfOrt)) {
+      copyOrtDir(nestedTfOrt, path.resolve(__dirname, 'public/ort-tf'));
+    } else {
+      copyOrtDir(rootOrt, path.resolve(__dirname, 'public/ort-tf'));
+    }
+  };
+
+  return {
+    name: 'copy-onnxruntime-assets',
+    buildStart() {
+      sync();
+    },
+    configureServer() {
+      sync();
+    },
+  };
+}
+
+/**
+ * Injects a strict Content Security Policy into the production HTML build.
+ * In dev mode Vite requires inline module preambles, so the meta CSP is
+ * attached on build/preview where all scripts and WASM are self-hosted.
+ */
+function productionCspPlugin(): Plugin {
+  return {
+    name: 'production-csp',
+    apply: 'build',
+    transformIndexHtml(html) {
+      const modelBase = (process.env.VITE_MODEL_BASE_URL || 'https://huggingface.co').replace(/\/+$/, '');
+      const connectHosts = new Set<string>([
+        "'self'",
+        'blob:',
+        'data:',
+        modelBase,
+        'https://huggingface.co',
+        'https://*.hf.co',
+        'https://cdn-lfs.huggingface.co',
+        'https://cdn-lfs-us-1.huggingface.co',
+        'https://cdn-lfs-eu-1.huggingface.co',
+      ]);
+      const csp = [
+        "default-src 'self'",
+        "script-src 'self' 'wasm-unsafe-eval'",
+        "worker-src 'self' blob:",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' blob: data:",
+        "media-src 'self' blob:",
+        `connect-src ${Array.from(connectHosts).join(' ')}`,
+        "font-src 'self'",
+        "object-src 'none'",
+        "base-uri 'self'",
+      ].join('; ');
+
+      return html.replace(
+        '<head>',
+        `<head>\n    <meta http-equiv="Content-Security-Policy" content="${csp}" />`,
+      );
+    },
+  };
+}
+
+export default defineConfig({
+  // Relative base works identically at root (/), GitHub Pages (/pdf-reader/), and extensions.
+  base: './',
+  plugins: [react(), copyOnnxRuntimeAssets(), productionCspPlugin()],
+  worker: {
+    format: 'es',
+  },
+  optimizeDeps: {
+    exclude: ['onnxruntime-web', '@huggingface/transformers', 'docling.rs-wasm'],
+  },
+  build: {
+    target: 'es2023',
+    sourcemap: true,
+  },
+});
