@@ -4,6 +4,7 @@
  */
 
 export type ExecutionBackend = 'webgpu' | 'wasm';
+export type LayoutAnalyzerMode = 'heron' | 'heuristic';
 
 /** Axis-aligned bounding box in top-left PDF point coordinates. */
 export interface BBox {
@@ -42,6 +43,18 @@ export interface LayoutRegion {
   bbox: BBox;
 }
 
+export type DroppedRegionReason =
+  | 'page_header'
+  | 'page_footer'
+  | 'margin_repeat'
+  | 'vertical_margin';
+
+export interface OrderedLayoutRegion extends LayoutRegion {
+  /** 1-based reading order index for kept regions; undefined if dropped. */
+  readingOrder?: number;
+  droppedReason?: DroppedRegionReason;
+}
+
 export interface PdfTextItem {
   text: string;
   bbox: BBox;
@@ -60,8 +73,25 @@ export interface PageExtract {
   renderScale: number;
   imageWidth: number;
   imageHeight: number;
-  /** RGBA pixel buffer from rendered page canvas. */
-  rgba: Uint8ClampedArray;
+  /** RGBA pixel buffer from rendered page canvas (present in browser worker pipeline). */
+  rgba?: Uint8ClampedArray;
+  /** Compressed PNG preview of the rendered page for the Layout debug view. */
+  pagePng?: Uint8Array;
+}
+
+export interface PageLayoutDebug {
+  pageIndex: number;
+  width: number;
+  height: number;
+  imageWidth: number;
+  imageHeight: number;
+  pagePng?: Uint8Array;
+  regions: OrderedLayoutRegion[];
+}
+
+export interface LayoutAnalyzer {
+  readonly id: LayoutAnalyzerMode;
+  analyzePage(page: PageExtract, contextPages?: PageExtract[]): Promise<LayoutRegion[]>;
 }
 
 export type BlockType =
@@ -106,7 +136,11 @@ export interface Block {
 }
 
 export interface Doc {
-  language: string;
+  language: 'pt' | 'en';
   pageCount: number;
+  processedPages: number;
   blocks: Block[];
+  pagesDebug: PageLayoutDebug[];
+  analyzerUsed: LayoutAnalyzerMode;
+  isScanned: boolean;
 }

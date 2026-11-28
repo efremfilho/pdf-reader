@@ -1,0 +1,194 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`document pipeline + Markdown snapshots (synthetic fixtures) > handles 1-column English PDF cleanly 1`] = `
+"# Client-Side Document Understanding Without Cloud Servers
+
+## 1. Introduction
+
+Modern browsers can execute neural layout detectors and speech synthesis entirely on the user device. Keeping every byte in memory protects confidential documents while delivering responsive reading experiences. See https://example.org/local-ai for technical notes [1].
+
+### 1.1 Design Goals
+
+- Preserve reading order across headers, paragraphs, lists, and figures.
+- Synchronize sentence and word highlights with real-time neural audio.
+- Export clean Markdown and mono MP3 audio without external servers.
+
+*Table 1: Representative local synthesis metrics across browser execution providers.*
+
+| Runtime | Precision | First Audio (s) | RTF |
+| --- | --- | --- | --- |
+| WebGPU (Desktop) | fp16 | 2.1 | 0.18 |
+| WASM SIMD (Fallback) | q8/fp32 | 6.4 | 0.72 |
+
+> Figure 1: Relative throughput across WebGPU and WebAssembly backends (higher is faster).
+
+## 2. Conclusion
+
+Combining geometric PDF text extraction with ONNX layout detection yields structured documents suitable for natural speech synthesis and clean Markdown export. Future extensions can reuse the exact same worker pipeline inside a browser side panel.
+
+---
+
+## Footnotes
+
+[^1]: All measurements were collected offline with cached weights in Chromium.
+"
+`;
+
+exports[`document pipeline + Markdown snapshots (synthetic fixtures) > handles 1-column Portuguese PDF with full accents 1`] = `
+"# Manual de Leitura Local com Voz Neural em Português
+
+## 1. Visão Geral
+
+Este documento de coluna única testa acentuação completa do português brasileiro: ação, coração, órgão, síntese, rápido, página e público. Também inclui uma lista, uma tabela e uma figura com legenda.
+
+- Execução integral no navegador com WebGPU e reserva em WASM.
+- Memória limpa ao fechar o documento.
+- Compatível com painel lateral de 360 pixels.
+
+*Tabela 1: Recursos principais validados no fluxo em português.*
+
+| Recurso | Status | Observação |
+| --- | --- | --- |
+| Voz em português | Ativo | Supertonic 3 (ONNX) |
+| Exportação MP3 | Ativo | Codificação em fluxo |
+
+> Figura 1: Qualidade percebida em português e inglês.
+
+2. Encerramento. A segunda página garante que a transição entre páginas preserve o fluxo contínuo da leitura.
+
+---
+
+## Notas de rodapé
+
+[^1]: Gerado automaticamente pelo script de testes sintéticos.
+"
+`;
+
+exports[`document pipeline + Markdown snapshots (synthetic fixtures) > orders 2-column English article across 3 pages, drops headers/footers/arXiv, merges columns, dehyphenates 1`] = `
+"# Neural Reading Order and Synchronized Voice for Multi-Column PDFs
+
+Abstract. Two-column academic articles break naive line-by-line extractors. We evaluate an in-browser layout pipeline combining RT-DETRv2 region detection with recursive XY-cut ordering and neural text-to-speech.
+
+## 1. Introduction
+
+Reading dense scientific papers becomes far easier when listeners hear natural prosody synchronized with word highlights. Earlier browser tools relied on remote APIs, exposing private manuscripts to third-party servers [1, 2]. In contrast, our architectural design keeps the PDF bytes, extracted blocks, and synthesized audio strictly in transient browser memory. Abbreviations such as e.g. models, Fig. 1, and Smith et al. must never cause premature sentence breaks.
+
+## 2. Layout Pipeline
+
+Each page is rendered once and inspected by the layout detector. Text items from the PDF layer are matched to bounding boxes, then ordered with recursive XY-cut. This paragraph intentionally continues at the top of the right column so cross-column merging can be verified accurately on multi-column articles without duplicating words or reordering lines.
+
+### 2.1 Visual Elements
+
+*Table 1: Per-stage target latencies on desktop WebGPU.*
+
+| Stage | Backend | Latency |
+| --- | --- | --- |
+| Layout | WebGPU | 140 ms |
+| TTS | WebGPU | 320 ms |
+
+> Figure 1: Throughput across three document profiles.
+
+## 3. Speech Synchronization
+
+Synthesizing one sentence per audio clip ensures exact sentence boundaries while allowing instant playback rate updates from 0.5x to 4.0x without re-running the neural network. Word timings use model durations when available and weighted character estimates otherwise.
+
+## 4. Privacy Guarantees
+
+No document content is ever written to IndexedDB, localStorage, OPFS, or Cache Storage. Closing the document immediately releases memory buffers and revokes every object URL created during playback.
+
+## 5. Future Extension Architecture
+
+Separating the DOM-free core from the React interface lets the same analysis and synthesis workers move cleanly into a Chrome Manifest V3 offscreen document while rendering the reader inside a 360-pixel side panel.
+
+## 6. Summary
+
+Page three confirms that repeating headers, page numbers, and rotated margin stamps remain excluded across the entire multi-page span.
+
+---
+
+## Footnotes
+
+[^1]: Reference specification available at https://example.org/reader-spec.
+"
+`;
+
+exports[`document pipeline + Markdown snapshots (synthetic fixtures) > orders 2-column Portuguese article across 3 pages and merges split paragraphs 1`] = `
+"# Leitura Neural de Documentos PDF Diretamente no Navegador
+
+Resumo. Este artigo demonstra uma arquitetura aberta para análise de layout em múltiplas colunas e síntese de voz em português, operando cem por cento localmente sem envio de dados.
+
+## 1. Introdução
+
+Ouvir um texto enquanto se acompanha o destaque palavra por palavra melhora a compreensão e o foco em leituras longas. Ferramentas tradicionais dependem de servidores remotos, o que compromete a privacidade de relatórios técnicos [1]. Em nossa abordagem, todo o processamento ocorre em Web Workers. Abreviações comuns, p. ex. Fig. 1 e Silva et al., são preservadas na mesma frase para evitar pausas artificiais durante a narração.
+
+## 2. Arquitetura Local
+
+A extração de texto preserva coordenadas exatas enquanto o detector de layout identifica títulos, seções, tabelas e figuras. Este parágrafo continua no topo da segunda coluna para validar a união de blocos partidos entre colunas sem perda de acentuação ou inversão na ordem de leitura.
+
+### 2.1 Resultados Iniciais
+
+*Tabela 1: Medições iniciais de latência no navegador.*
+
+| Etapa | Motor | Tempo |
+| --- | --- | --- |
+| Layout | WebGPU | 150 ms |
+| Voz PT-BR | WebGPU | 340 ms |
+
+> Figura 1: Comparação de velocidade entre WebGPU e WASM.
+
+## 3. Sincronia de Áudio e Texto
+
+Cada frase gera um trecho de áudio independente, garantindo destaque preciso e mudança instantânea de velocidade entre 0.5x e 4x sem reiniciar a fala.
+
+## 4. Exportação em Markdown e MP3
+
+O mesmo modelo estruturado alimenta a leitura em voz alta, a cópia em Markdown limpo e a exportação em áudio MP3 mono codificado em fluxo.
+
+5. Conclusão. A terceira página confirma que cabeçalhos e rodapés repetidos são descartados de forma consistente em documentos em português.
+
+---
+
+## Notas de rodapé
+
+[^1]: Nenhum byte do documento sai do computador do usuário.
+"
+`;
+
+exports[`document pipeline + Markdown snapshots (synthetic fixtures) > orders 3-column English PDF cleanly across columns and pages 1`] = `
+"# Three-Column Layout Verification Report
+
+## 1. Column One
+
+Alpha first column begins here. Recursive XY-cut must read all sentences inside column one from top to bottom before moving to column two. This ensures newsletters and magazines remain coherent when read aloud.
+
+## 2. Column Two
+
+Beta second column comes strictly after column one. It holds mid-page body text and a compact visual figure right below.
+
+> Figure 1: Column density metrics.
+
+## 3. Column Three
+
+Gamma third column finishes page one. Below this paragraph sits a compact table summarizing column counts.
+
+*Table 1: Expected order.*
+
+| Column | Order |
+| --- | --- |
+| Left | First |
+| Center | Second |
+| Right | Third |
+
+4. Page Two Left Column. Reading resumes in column one of page two.
+
+5. Page Two Center Column. Middle column follows immediately.
+
+6. Page Two Right Column. Final column concludes the bulletin.
+
+---
+
+## Footnotes
+
+[^1]: Three-column synthetic benchmark fixture.
+"
+`;

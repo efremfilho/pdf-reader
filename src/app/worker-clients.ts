@@ -3,9 +3,9 @@
  * All worker traffic flows through `src/core/worker-protocol.ts`.
  */
 
+import type { PdfExtractionAdapter } from '../core/document-pipeline.ts';
+import type { BBox, PageExtract } from '../core/types.ts';
 import type {
-  DoclingEvalRequest,
-  DoclingEvalResponse,
   LayoutWorkerRequest,
   LayoutWorkerResponse,
   PdfWorkerRequest,
@@ -82,21 +82,76 @@ class RpcWorker<TReq extends { id: number }, TRes extends { id: number; type: st
   }
 }
 
-export function createPdfWorkerClient() {
+export function createPdfWorkerClient(): PdfExtractionAdapter & { terminate(): void } {
   const rpc = new RpcWorker<PdfWorkerRequest, PdfWorkerResponse>(
     () =>
       new Worker(new URL('../core/workers/pdf.worker.ts', import.meta.url), {
         type: 'module',
       }),
   );
+
   return {
-    extractPage(pdfBytes: Uint8Array, pageNumber = 1, scale = 2.0) {
-      const copy = pdfBytes.slice().buffer;
-      return rpc.call(
-        { id: makeId(), type: 'pdf:extract-page', pdfBytes: copy, pageNumber, scale },
-        [copy],
-      );
+    async open(bytes: Uint8Array): Promise<number> {
+      const copy = bytes.slice().buffer;
+      const res = await rpc.call({ id: makeId(), type: 'pdf:open', pdfBytes: copy }, [copy]);
+      if (res.type !== 'pdf:opened') throw new Error('Unexpected response to pdf:open');
+      return res.pageCount;
     },
+
+    async extractPage(pageNumber = 1, scale = 2.0, includePng = true): Promise<PageExtract> {
+      const res = await rpc.call({
+        id: makeId(),
+        type: 'pdf:extract-page',
+        pageNumber,
+        scale,
+        includePng,
+      });
+      if (res.type !== 'pdf:page-extracted') {
+        throw new Error('Unexpected response to pdf:extract-page');
+      }
+      return {
+        pageIndex: res.pageIndex,
+        width: res.width,
+        height: res.height,
+        textItems: res.textItems,
+        renderScale: scale,
+        imageWidth: res.imageWidth,
+        imageHeight: res.imageHeight,
+        rgba: new Uint8ClampedArray(res.rgba),
+        pagePng: res.pagePng ? new Uint8Array(res.pagePng) : undefined,
+      };
+    },
+
+    async cropRegions(
+      pageNumber: number,
+      scale: number,
+      boxes: Array<{ key: string; bbox: BBox }>,
+    ): Promise<Map<string, Uint8Array>> {
+      const res = await rpc.call({
+        id: makeId(),
+        type: 'pdf:crop-regions',
+        pageNumber,
+        scale,
+        boxes,
+      });
+      if (res.type !== 'pdf:crops-ready') {
+        throw new Error('Unexpected response to pdf:crop-regions');
+      }
+      const map = new Map<string, Uint8Array>();
+      for (const c of res.crops) {
+        map.set(c.key, new Uint8Array(c.png));
+      }
+      return map;
+    },
+
+    async close(): Promise<void> {
+      try {
+        await rpc.call({ id: makeId(), type: 'pdf:close' });
+      } catch {
+        // ignore if worker already terminated
+      }
+    },
+
     terminate: () => rpc.terminate(),
   };
 }
@@ -172,47 +227,6 @@ export function createSupertonicWorkerClient() {
         numInferenceSteps,
         speed: 1.0,
       });
-    },
-    terminate: () => rpc.terminate(),
-  };
-}
-
-export function createDoclingEvalWorkerClient() {
-  const rpc = new RpcWorker<DoclingEvalRequest, DoclingEvalResponse>(
-    () =>
-      new Worker(new URL('../core/workers/docling-eval.worker.ts', import.meta.url), {
-        type: 'module',
-      }),
-  );
-  return {
-    evaluate(
-      pdfBytes: Uint8Array,
-      filename: string,
-      rgba: Uint8ClampedArray,
-      imageWidth: number,
-      imageHeight: number,
-      scale: number,
-      backend: 'webgpu' | 'wasm',
-      onProgress?: (p: ProgressPayload) => void,
-    ) {
-      const pdfCopy = pdfBytes.slice().buffer;
-      const rgbaCopy = rgba.slice().buffer;
-      return rpc.call(
-        {
-          id: makeId(),
-          type: 'docling:eval-digital',
-          pdfBytes: pdfCopy,
-          filename,
-          rgba: rgbaCopy,
-          imageWidth,
-          imageHeight,
-          scale,
-          backend,
-          appBaseUrl: getAppBaseUrl(),
-        },
-        [pdfCopy, rgbaCopy],
-        onProgress,
-      );
     },
     terminate: () => rpc.terminate(),
   };

@@ -14,13 +14,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 function copyOnnxRuntimeAssets(): Plugin {
   const copyOrtDir = (srcDir: string, destDir: string) => {
     if (!fs.existsSync(srcDir)) return;
+    fs.rmSync(destDir, { recursive: true, force: true });
     fs.mkdirSync(destDir, { recursive: true });
     for (const file of fs.readdirSync(srcDir)) {
-      if (
-        (file.startsWith('ort-wasm') && (file.endsWith('.wasm') || file.endsWith('.mjs'))) ||
-        file === 'ort.webgpu.min.mjs' ||
-        file === 'ort.wasm.min.mjs'
-      ) {
+      // Bundle only the active WASM and native WebGPU asyncify runtimes (skip deprecated jsep and experimental jspi).
+      const isNeededWasm =
+        file === 'ort-wasm-simd-threaded.wasm' ||
+        file === 'ort-wasm-simd-threaded.mjs' ||
+        file === 'ort-wasm-simd-threaded.asyncify.wasm' ||
+        file === 'ort-wasm-simd-threaded.asyncify.mjs';
+      if (isNeededWasm) {
         fs.copyFileSync(path.join(srcDir, file), path.join(destDir, file));
       }
     }
@@ -102,7 +105,7 @@ export default defineConfig({
     format: 'es',
   },
   optimizeDeps: {
-    exclude: ['onnxruntime-web', '@huggingface/transformers', 'docling.rs-wasm'],
+    exclude: ['onnxruntime-web', '@huggingface/transformers'],
   },
   build: {
     target: 'es2023',

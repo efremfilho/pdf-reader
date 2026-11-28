@@ -1,12 +1,11 @@
 /**
- * Isolated PDF extraction & rendering worker (Stage 0 Proof 1).
- * Uses `pdfjs-dist` with a locally bundled worker module (zero CDN fetches)
- * to extract text items with PDF-point bounding boxes and render pages to
- * `OffscreenCanvas`.
+ * Stateful PDF extraction, rendering, and region-cropping Web Worker.
+ * Uses `pdfjs-dist/legacy/build` with a locally bundled worker module (zero CDN).
  */
 
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
+import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist/types/src/display/api';
 import type { PdfTextItem } from '../types.ts';
 import type { PdfWorkerRequest, PdfWorkerResponse } from '../worker-protocol.ts';
 
@@ -32,109 +31,248 @@ function isTextItem(item: unknown): item is PdfTextContentItem {
   );
 }
 
+let activeTask: PDFDocumentLoadingTask | null = null;
+let activePdf: PDFDocumentProxy | null = null;
+let lastRenderedPage = -1;
+let lastRenderedCanvas: OffscreenCanvas | null = null;
+let lastRenderedWidth = 0;
+let lastRenderedHeight = 0;
+
+async function closeActivePdf(): Promise<void> {
+  lastRenderedPage = -1;
+  lastRenderedCanvas = null;
+  if (activePdf) {
+    try {
+      await activePdf.cleanup();
+    } catch {
+      // ignore cleanup errors on close
+    }
+    activePdf = null;
+  }
+  if (activeTask) {
+    try {
+      await activeTask.destroy();
+    } catch {
+      // ignore destroy errors on close
+    }
+    activeTask = null;
+  }
+}
+
 self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
   const req = event.data;
-  if (req.type !== 'pdf:extract-page') return;
 
-  const t0 = performance.now();
   try {
-    const loadingTask = pdfjsLib.getDocument({
-      data: new Uint8Array(req.pdfBytes),
-      useSystemFonts: true,
-      disableFontFace: true,
-    });
-    const pdf = await loadingTask.promise;
-    const pageCount = pdf.numPages;
-    const clampedPage = Math.max(1, Math.min(pageCount, req.pageNumber));
-    const page = await pdf.getPage(clampedPage);
+    if (req.type === 'pdf:close') {
+      await closeActivePdf();
+      const res: PdfWorkerResponse = { id: req.id, type: 'pdf:closed' };
+      self.postMessage(res);
+      return;
+    }
 
-    const baseViewport = page.getViewport({ scale: 1.0 });
-    const pageWidth = baseViewport.width;
-    const pageHeight = baseViewport.height;
+    if (req.type === 'pdf:open') {
+      await closeActivePdf();
+      const loadingTask = pdfjsLib.getDocument({
+        data: new Uint8Array(req.pdfBytes),
+        useSystemFonts: true,
+        disableFontFace: true,
+      }) as unknown as PDFDocumentLoadingTask;
+      const pdf = await loadingTask.promise;
+      activeTask = loadingTask;
+      activePdf = pdf;
+      const res: PdfWorkerResponse = {
+        id: req.id,
+        type: 'pdf:opened',
+        pageCount: pdf.numPages,
+      };
+      self.postMessage(res);
+      return;
+    }
 
-    const textContent = await page.getTextContent();
-    const textItems: PdfTextItem[] = [];
+    if (req.type === 'pdf:extract-page') {
+      if (!activePdf) {
+        throw new Error('No PDF document is open in pdf.worker');
+      }
+      const t0 = performance.now();
+      const pageCount = activePdf.numPages;
+      const clampedPage = Math.max(1, Math.min(pageCount, req.pageNumber));
+      const page = await activePdf.getPage(clampedPage);
 
-    for (const raw of textContent.items) {
-      if (!isTextItem(raw)) continue;
-      if (!raw.str.trim()) continue;
+      const baseViewport = page.getViewport({ scale: 1.0 });
+      const pageWidth = baseViewport.width;
+      const pageHeight = baseViewport.height;
 
-      // PDF transform [a, b, c, d, e, f] in bottom-left PDF user coordinates.
-      const [a = 0, b = 0, c = 0, d = 0, e = 0, f = 0] = raw.transform;
-      const fontSize = Math.hypot(c, d) || Math.hypot(a, b) || Math.abs(raw.height) || 10;
-      const isVertical = Math.abs(b) > Math.abs(a) * 1.5;
+      const textContent = await page.getTextContent();
+      const textItems: PdfTextItem[] = [];
 
-      // Convert to top-left origin PDF point coordinates.
-      const ptTopY = pageHeight - f;
-      let x0: number;
-      let y0: number;
-      let x1: number;
-      let y1: number;
+      for (const raw of textContent.items) {
+        if (!isTextItem(raw)) continue;
+        if (!raw.str.trim()) continue;
 
-      if (isVertical) {
-        const span = Math.abs(raw.width) || fontSize * raw.str.length * 0.5;
-        x0 = Math.max(0, e - fontSize);
-        x1 = Math.min(pageWidth, e + fontSize * 0.3);
-        y0 = Math.max(0, ptTopY - span);
-        y1 = Math.min(pageHeight, ptTopY);
-      } else {
-        const w = Math.abs(raw.width) || fontSize * raw.str.length * 0.5;
-        const h = Math.abs(raw.height) || fontSize;
-        x0 = Math.max(0, e);
-        x1 = Math.min(pageWidth, e + w);
-        y0 = Math.max(0, ptTopY - h);
-        y1 = Math.min(pageHeight, ptTopY + h * 0.2);
+        const [a = 0, b = 0, c = 0, d = 0, e = 0, f = 0] = raw.transform;
+        const fontSize = Math.hypot(c, d) || Math.hypot(a, b) || Math.abs(raw.height) || 10;
+        const isVertical = Math.abs(b) > Math.abs(a) * 1.5;
+
+        const ptTopY = pageHeight - f;
+        let x0: number;
+        let y0: number;
+        let x1: number;
+        let y1: number;
+
+        if (isVertical) {
+          const span = Math.abs(raw.width) || fontSize * raw.str.length * 0.5;
+          x0 = Math.max(0, e - fontSize);
+          x1 = Math.min(pageWidth, e + fontSize * 0.3);
+          y0 = Math.max(0, ptTopY - span);
+          y1 = Math.min(pageHeight, ptTopY);
+        } else {
+          const w = Math.abs(raw.width) || fontSize * raw.str.length * 0.5;
+          const h = Math.abs(raw.height) || fontSize;
+          x0 = Math.max(0, e);
+          x1 = Math.min(pageWidth, e + w);
+          y0 = Math.max(0, ptTopY - h);
+          y1 = Math.min(pageHeight, ptTopY + h * 0.2);
+        }
+
+        // Resolve font style clues from PDF styles table if available.
+        const styleEntry = textContent.styles?.[raw.fontName];
+        const fontLabel = styleEntry?.fontFamily
+          ? `${raw.fontName} ${styleEntry.fontFamily}`
+          : raw.fontName;
+
+        textItems.push({
+          text: raw.str,
+          bbox: { x0, y0, x1, y1 },
+          fontName: fontLabel,
+          fontSize,
+          isVertical,
+          hasEOL: raw.hasEOL,
+        });
       }
 
-      textItems.push({
-        text: raw.str,
-        bbox: { x0, y0, x1, y1 },
-        fontName: raw.fontName,
-        fontSize,
-        isVertical,
-        hasEOL: raw.hasEOL,
-      });
+      const renderViewport = page.getViewport({ scale: req.scale });
+      const imageWidth = Math.max(1, Math.round(renderViewport.width));
+      const imageHeight = Math.max(1, Math.round(renderViewport.height));
+      const canvas = new OffscreenCanvas(imageWidth, imageHeight);
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) {
+        throw new Error('Failed to acquire 2D context on OffscreenCanvas');
+      }
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, imageWidth, imageHeight);
+
+      await page.render({
+        canvas: null,
+        canvasContext: ctx as unknown as CanvasRenderingContext2D,
+        viewport: renderViewport,
+      }).promise;
+
+      const imageData = ctx.getImageData(0, 0, imageWidth, imageHeight);
+      const rgbaBuffer = imageData.data.buffer;
+
+      // Retain the latest page canvas briefly so immediate region crops avoid re-rendering.
+      lastRenderedPage = clampedPage;
+      lastRenderedCanvas = canvas;
+      lastRenderedWidth = pageWidth;
+      lastRenderedHeight = pageHeight;
+
+      let pagePngBuffer: ArrayBuffer | undefined;
+      if (req.includePng) {
+        const blob = await canvas.convertToBlob({ type: 'image/png' });
+        pagePngBuffer = await blob.arrayBuffer();
+      }
+
+      page.cleanup();
+
+      const transfer: Transferable[] = [rgbaBuffer];
+      if (pagePngBuffer) transfer.push(pagePngBuffer);
+
+      const response: PdfWorkerResponse = {
+        id: req.id,
+        type: 'pdf:page-extracted',
+        pageCount,
+        pageIndex: clampedPage - 1,
+        width: pageWidth,
+        height: pageHeight,
+        textItems,
+        imageWidth,
+        imageHeight,
+        rgba: rgbaBuffer,
+        pagePng: pagePngBuffer,
+        elapsedMs: performance.now() - t0,
+      };
+
+      self.postMessage(response, transfer);
+      return;
     }
 
-    const renderViewport = page.getViewport({ scale: req.scale });
-    const imageWidth = Math.max(1, Math.round(renderViewport.width));
-    const imageHeight = Math.max(1, Math.round(renderViewport.height));
-    const canvas = new OffscreenCanvas(imageWidth, imageHeight);
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) {
-      throw new Error('Failed to acquire 2D context on OffscreenCanvas');
+    if (req.type === 'pdf:crop-regions') {
+      if (!activePdf) {
+        throw new Error('No PDF document is open in pdf.worker');
+      }
+
+      let srcCanvas = lastRenderedCanvas;
+      let pageWidth = lastRenderedWidth;
+      let pageHeight = lastRenderedHeight;
+
+      if (!srcCanvas || lastRenderedPage !== req.pageNumber) {
+        const page = await activePdf.getPage(req.pageNumber);
+        const baseViewport = page.getViewport({ scale: 1.0 });
+        pageWidth = baseViewport.width;
+        pageHeight = baseViewport.height;
+        const renderViewport = page.getViewport({ scale: req.scale });
+        srcCanvas = new OffscreenCanvas(
+          Math.max(1, Math.round(renderViewport.width)),
+          Math.max(1, Math.round(renderViewport.height)),
+        );
+        const ctx = srcCanvas.getContext('2d');
+        if (!ctx) throw new Error('Failed to create OffscreenCanvas context for cropping');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, srcCanvas.width, srcCanvas.height);
+        await page.render({
+          canvas: null,
+          canvasContext: ctx as unknown as CanvasRenderingContext2D,
+          viewport: renderViewport,
+        }).promise;
+        page.cleanup();
+        lastRenderedPage = req.pageNumber;
+        lastRenderedCanvas = srcCanvas;
+        lastRenderedWidth = pageWidth;
+        lastRenderedHeight = pageHeight;
+      }
+
+      const sx = srcCanvas.width / pageWidth;
+      const sy = srcCanvas.height / pageHeight;
+      const crops: Array<{ key: string; png: ArrayBuffer }> = [];
+      const transfer: Transferable[] = [];
+
+      for (const { key, bbox } of req.boxes) {
+        const pad = 4;
+        const px0 = Math.max(0, Math.floor(bbox.x0 * sx - pad));
+        const py0 = Math.max(0, Math.floor(bbox.y0 * sy - pad));
+        const px1 = Math.min(srcCanvas.width, Math.ceil(bbox.x1 * sx + pad));
+        const py1 = Math.min(srcCanvas.height, Math.ceil(bbox.y1 * sy + pad));
+        const cw = Math.max(1, px1 - px0);
+        const ch = Math.max(1, py1 - py0);
+
+        const cropCanvas = new OffscreenCanvas(cw, ch);
+        const cropCtx = cropCanvas.getContext('2d');
+        if (!cropCtx) continue;
+        cropCtx.drawImage(srcCanvas, px0, py0, cw, ch, 0, 0, cw, ch);
+        const blob = await cropCanvas.convertToBlob({ type: 'image/png' });
+        const buf = await blob.arrayBuffer();
+        crops.push({ key, png: buf });
+        transfer.push(buf);
+      }
+
+      const res: PdfWorkerResponse = {
+        id: req.id,
+        type: 'pdf:crops-ready',
+        crops,
+      };
+      self.postMessage(res, transfer);
     }
-
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, imageWidth, imageHeight);
-
-    await page.render({
-      canvas: null,
-      canvasContext: ctx as unknown as CanvasRenderingContext2D,
-      viewport: renderViewport,
-    }).promise;
-
-    const imageData = ctx.getImageData(0, 0, imageWidth, imageHeight);
-    const rgbaBuffer = imageData.data.buffer;
-
-    await pdf.cleanup();
-    await loadingTask.destroy();
-
-    const response: PdfWorkerResponse = {
-      id: req.id,
-      type: 'pdf:page-extracted',
-      pageCount,
-      pageIndex: clampedPage - 1,
-      width: pageWidth,
-      height: pageHeight,
-      textItems,
-      imageWidth,
-      imageHeight,
-      rgba: rgbaBuffer,
-      elapsedMs: performance.now() - t0,
-    };
-
-    self.postMessage(response, [rgbaBuffer]);
   } catch (err) {
     const response: PdfWorkerResponse = {
       id: req.id,

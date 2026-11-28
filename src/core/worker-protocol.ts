@@ -4,7 +4,7 @@
  * inside a Chrome Extension Offscreen Document / Side Panel later.
  */
 
-import type { ExecutionBackend, LayoutRegion, PdfTextItem } from './types.ts';
+import type { BBox, ExecutionBackend, LayoutRegion, PdfTextItem } from './types.ts';
 
 export interface ProgressPayload {
   stage: string;
@@ -19,13 +19,35 @@ export interface ProgressPayload {
 export type PdfWorkerRequest =
   | {
       id: number;
-      type: 'pdf:extract-page';
+      type: 'pdf:open';
       pdfBytes: ArrayBuffer;
+    }
+  | {
+      id: number;
+      type: 'pdf:extract-page';
       pageNumber: number;
       scale: number;
+      /** Optional PNG preview generation for Layout view. */
+      includePng?: boolean;
+    }
+  | {
+      id: number;
+      type: 'pdf:crop-regions';
+      pageNumber: number;
+      scale: number;
+      boxes: Array<{ key: string; bbox: BBox }>;
+    }
+  | {
+      id: number;
+      type: 'pdf:close';
     };
 
 export type PdfWorkerResponse =
+  | {
+      id: number;
+      type: 'pdf:opened';
+      pageCount: number;
+    }
   | {
       id: number;
       type: 'pdf:page-extracted';
@@ -37,7 +59,17 @@ export type PdfWorkerResponse =
       imageWidth: number;
       imageHeight: number;
       rgba: ArrayBuffer;
+      pagePng?: ArrayBuffer;
       elapsedMs: number;
+    }
+  | {
+      id: number;
+      type: 'pdf:crops-ready';
+      crops: Array<{ key: string; png: ArrayBuffer }>;
+    }
+  | {
+      id: number;
+      type: 'pdf:closed';
     }
   | {
       id: number;
@@ -144,45 +176,6 @@ export type TtsWorkerResponse =
       audioDurationSec: number;
       synthMs: number;
       rtf: number;
-    }
-  | {
-      id: number;
-      type: 'error';
-      message: string;
-    };
-
-/* ---------- Docling.rs WASM Evaluation Worker Protocol (Stage 0) ---------- */
-
-export type DoclingEvalRequest = {
-  id: number;
-  type: 'docling:eval-digital';
-  pdfBytes: ArrayBuffer;
-  filename: string;
-  rgba: ArrayBuffer;
-  imageWidth: number;
-  imageHeight: number;
-  scale: number;
-  backend: ExecutionBackend;
-  appBaseUrl: string;
-};
-
-export type DoclingEvalResponse =
-  | {
-      id: number;
-      type: 'progress';
-      idRef: number;
-      progress: ProgressPayload;
-    }
-  | {
-      id: number;
-      type: 'docling:result';
-      textLayerMarkdown: string;
-      textLayerMs: number;
-      digitalMarkdown: string;
-      digitalJson: string;
-      digitalMs: number;
-      pageCount: number;
-      exports: string[];
     }
   | {
       id: number;

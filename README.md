@@ -2,7 +2,7 @@
 
 An open-source (MIT), 100% client-side PDF reader that understands multi-column document layout and reads aloud with synchronized sentence and word highlighting — with zero backend servers, zero accounts, and zero document persistence.
 
-> **Current status:** Stage 0 (Foundation & isolated browser proofs). See [docs/decisions.md](docs/decisions.md) for verified model choices and browser benchmark numbers.
+> **Current status:** Stage 1 complete (Document pipeline with `HeuristicLayout` + `HeronLayout`, incremental page processing, Markdown export with snapshot tests, and Reader + Layout overlay UI). See [docs/decisions.md](docs/decisions.md) for technical decisions and measurements.
 
 ## Privacy Guarantees
 

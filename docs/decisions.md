@@ -68,3 +68,28 @@ We tested `docling.rs-wasm` in Chromium on three synthetic fixtures (`synthetic-
 
 ### 5. Follow-up Optimization Note for Stage 1
 - Prune unused ONNX Runtime WASM variants (such as deprecated `jsep` and duplicate bundled copies) from `dist/ort/` and `dist/ort-tf/` once we consolidate on a single ORT version or explicit `wasmPaths` mapping, keeping the GitHub Pages deployment lean.
+
+---
+
+## Stage 1 — Document Pipeline, Markdown & Layout View (2026-11-28)
+
+### 1. Architecture & Dependency Cleanup
+- Removed `docling.rs-wasm` (`~16 MB` raw / `~5 MB` gzipped) and pruned unused `jsep` / `jspi` ONNX Runtime Web WASM binaries from `public/ort/` and `public/ort-tf/`, reducing the static build output by >100 MB raw.
+- Implemented the DOM-free `LayoutAnalyzer` interface in `src/core/types.ts` with two interchangeable implementations:
+  1. `HeuristicLayout` (`src/core/layout/heuristic-layout.ts`): model-free geometric fallback using prose-weighted body font estimation, horizontal X-coverage histogram (excluding short table cells so single-column tables never split pages into columns), margin repetition & pattern detection, and figure/table caption heuristics.
+  2. `HeronLayout` (`src/core/layout/heron-layout.ts`): delegates to the isolated `heron.worker.ts` (fp32 WebGPU / int8 WASM) with automatic graceful fallback to `HeuristicLayout` if Heron fails to load.
+
+### 2. Core Pipeline Design Decisions
+- **Stateful PDF Worker (`src/core/workers/pdf.worker.ts`):** Opens the PDF once (`pdf:open`), extracts pages incrementally (`pdf:extract-page`) with compressed PNG page previews (`pagePng`) for the Layout view, crops visual regions (`pdf:crop-regions`) directly from the cached page `OffscreenCanvas` before releasing uncompressed RGBA buffers, and cleans up on `pdf:close`.
+- **Recursive XY-cut (`src/core/layout/xy-cut.ts`):** Attempts vertical column cuts before horizontal cuts, and when full-width elements bridge columns, merges consecutive vertically-splittable bands before recursing. This preserves strict column-first reading order even when neighboring columns have horizontally aligned paragraph breaks, while letting full-width titles, abstracts, and spanning tables break column flow cleanly across 1-, 2-, and 3-column PDFs.
+- **Cleanup & Hierarchy (`src/core/layout/pipeline.ts`, `src/core/text-utils.ts`):**
+  - Discards `page_header`, `page_footer`, vertical margin stamps (e.g. rotated arXiv IDs), and cross-page repeating normalized margin signatures (ignoring digits).
+  - Promotes top-of-page-1 largest heading to H1 (`title`) when Heron labels a title as `section_header`; maps `section_header` to H2–H4 by numbering (`2`, `2.1`, `2.1.1`) or descending font-size ranks.
+  - Undoes end-of-line hyphenation (`architec-\ntural`, `proces-\nsamento`), heals hyphenated/cross-column/cross-page split paragraphs, attaches captions to nearest same-column tables/figures, and places all footnotes at the end.
+  - Geometric table grid reconstruction (`src/core/layout/table-grid.ts`) produces GFM tables when regular (≥2 rows, ≥2 cols, ≥50% fill, ≥70% multi-cell rows) and falls back cleanly to cropped image + caption when irregular.
+  - Detects scanned / image-only PDFs (`< 20` text characters) and surfaces a clear unsupported-OCR notice.
+
+### 3. Verification (Chromium 141 @ 360 px)
+- `tsc --noEmit`: 0 errors.
+- Vitest: **24/24 unit tests passing** across 6 test files, including **5 verified Markdown snapshots** (`en-1col`, `en-2col`, `en-3col`, `pt-1col`, `pt-2col`) and scanned-PDF detection.
+- Playwright E2E (`tests/e2e/stage1-document.spec.ts`): **passed in 28.3 s** at 360 px viewport covering `HeuristicLayout` (3-column), scanned PDF notice, full 3-page incremental `HeronLayout` (`int8` WASM) reading order + cropped table/figure images + Layout overlay view (`#1..#N`) + Copy Markdown + zero external JS/WASM CDN requests + zero console errors + zero document residue in `localStorage`, `sessionStorage`, `IndexedDB`, and `Cache Storage` after closing the document.
