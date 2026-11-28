@@ -241,3 +241,49 @@ export type AudioExportWorkerResponse =
       type: 'error';
       message: string;
     };
+
+/* ---------- Visual Summarizer VLM Worker Protocol ---------- */
+
+export type VlmWorkerRequest =
+  | {
+      id: number;
+      type: 'vlm:init';
+      backend: ExecutionBackend;
+      appBaseUrl: string;
+      modelBaseUrl?: string;
+    }
+  | {
+      id: number;
+      type: 'vlm:summarize';
+      prompt: string;
+      /** Cropped PNG image bytes of the table/figure (transferred). */
+      imagePng?: ArrayBuffer;
+    };
+
+export type VlmWorkerResponse =
+  | {
+      id: number;
+      type: 'progress';
+      idRef: number;
+      progress: ProgressPayload;
+    }
+  | {
+      id: number;
+      type: 'vlm:ready';
+      requestedBackend: ExecutionBackend;
+      actualBackend: ExecutionBackend;
+      dtypeDescription: string;
+      downloadBytes: number;
+      loadMs: number;
+    }
+  | {
+      id: number;
+      type: 'vlm:summary';
+      summary: string;
+      elapsedMs: number;
+    }
+  | {
+      id: number;
+      type: 'error';
+      message: string;
+    };

@@ -191,7 +191,12 @@ export function ReaderView({ doc, fontSizePx, messages, onSelectSentence }: Read
                 </span>
               </figcaption>
             )}
-            {block.summary && <p className="ai-summary">{block.summary}</p>}
+            {block.summary && (
+              <p className="ai-summary" data-testid={`ai-summary-${block.id}`}>
+                <span className="ai-summary-badge">{messages.aiSummaryBadge}</span>{' '}
+                {block.summary}
+              </p>
+            )}
           </figure>,
         );
         break;
@@ -216,7 +221,12 @@ export function ReaderView({ doc, fontSizePx, messages, onSelectSentence }: Read
                 </span>
               </figcaption>
             )}
-            {block.summary && <p className="ai-summary">{block.summary}</p>}
+            {block.summary && (
+              <p className="ai-summary" data-testid={`ai-summary-${block.id}`}>
+                <span className="ai-summary-badge">{messages.aiSummaryBadge}</span>{' '}
+                {block.summary}
+              </p>
+            )}
           </figure>,
         );
         break;

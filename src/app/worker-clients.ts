@@ -7,6 +7,7 @@ import type { PdfExtractionAdapter } from '../core/document-pipeline.ts';
 import type { AudioEncoderAdapter } from '../core/export/audio-exporter.ts';
 import type { SupertonicWorkerAdapter } from '../core/tts/supertonic-engine.ts';
 import type { BBox, PageExtract } from '../core/types.ts';
+import type { VlmWorkerAdapter } from '../core/visual/vlm-summarizer.ts';
 import type {
   AudioExportWorkerRequest,
   AudioExportWorkerResponse,
@@ -17,6 +18,8 @@ import type {
   ProgressPayload,
   TtsWorkerRequest,
   TtsWorkerResponse,
+  VlmWorkerRequest,
+  VlmWorkerResponse,
 } from '../core/worker-protocol.ts';
 
 let nextReqId = 1;
@@ -309,6 +312,53 @@ export function createAudioExportWorkerClient(): AudioEncoderAdapter {
       } catch {
         // ignore if already terminated
       }
+    },
+
+    terminate: () => rpc.terminate(),
+  };
+}
+
+export function createVlmWorkerClient(): VlmWorkerAdapter {
+  const rpc = new RpcWorker<VlmWorkerRequest, VlmWorkerResponse>(
+    () =>
+      new Worker(new URL('../core/workers/vlm.worker.ts', import.meta.url), {
+        type: 'module',
+      }),
+  );
+
+  return {
+    async init(backend: 'webgpu' | 'wasm', onProgress?: (p: ProgressPayload) => void) {
+      const res = await rpc.call(
+        { id: makeId(), type: 'vlm:init', backend, appBaseUrl: getAppBaseUrl() },
+        [],
+        onProgress,
+      );
+      if (res.type !== 'vlm:ready') {
+        throw new Error('Unexpected response to vlm:init');
+      }
+      return {
+        actualBackend: res.actualBackend,
+        dtypeDescription: res.dtypeDescription,
+        downloadBytes: res.downloadBytes,
+        loadMs: res.loadMs,
+      };
+    },
+
+    async summarize(prompt: string, imagePng?: Uint8Array) {
+      const transfer: Transferable[] = [];
+      let imgBuf: ArrayBuffer | undefined;
+      if (imagePng && imagePng.byteLength > 0) {
+        imgBuf = imagePng.slice().buffer;
+        transfer.push(imgBuf);
+      }
+      const res = await rpc.call(
+        { id: makeId(), type: 'vlm:summarize', prompt, imagePng: imgBuf },
+        transfer,
+      );
+      if (res.type !== 'vlm:summary') {
+        throw new Error('Unexpected response to vlm:summarize');
+      }
+      return { summary: res.summary, elapsedMs: res.elapsedMs };
     },
 
     terminate: () => rpc.terminate(),

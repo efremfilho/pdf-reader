@@ -50,6 +50,16 @@ export const SUPERTONIC_MODEL = {
   },
 } as const;
 
+export const VLM_MODEL = {
+  repoId: 'onnx-community/Qwen3.5-0.8B-ONNX-OPT',
+  upstreamRepoId: 'Qwen/Qwen3.5-0.8B',
+  license: 'Apache-2.0',
+  approxBytes: {
+    webgpuFp16: 788_000_000,
+    fallbackQ4: 716_000_000,
+  },
+} as const;
+
 export function modelFileUrl(repoId: string, filePath: string): string {
   const cleanFile = filePath.replace(/^\/+/, '');
   return `${MODEL_BASE_URL}/${repoId}/resolve/main/${cleanFile}`;

@@ -1,0 +1,253 @@
+/**
+ * Isolated opt-in VLM Web Worker (`onnx-community/Qwen3.5-0.8B-ONNX-OPT`, Apache-2.0).
+ * Runs entirely locally via `@huggingface/transformers` v4 using self-hosted `ort-tf/`
+ * WASM assets and `VITE_MODEL_BASE_URL`.
+ */
+
+import {
+  AutoModelForImageTextToText,
+  AutoProcessor,
+  RawImage,
+  env,
+} from '@huggingface/transformers';
+import { MODEL_BASE_URL, VLM_MODEL, resolveAppAssetUrl } from '../config.ts';
+import type { ExecutionBackend } from '../types.ts';
+import type { VlmWorkerRequest, VlmWorkerResponse } from '../worker-protocol.ts';
+
+type LoadedProcessor = Awaited<ReturnType<typeof AutoProcessor.from_pretrained>>;
+type LoadedModel = Awaited<ReturnType<typeof AutoModelForImageTextToText.from_pretrained>>;
+
+let processor: LoadedProcessor | null = null;
+let model: LoadedModel | null = null;
+let loadedBackend: ExecutionBackend | null = null;
+
+function post(msg: VlmWorkerResponse) {
+  self.postMessage(msg);
+}
+
+async function probeWebGpuCapabilities(): Promise<{ available: boolean; hasFp16: boolean }> {
+  const nav = self.navigator as Navigator & {
+    gpu?: {
+      requestAdapter(opts?: { powerPreference?: string }): Promise<{
+        features?: { has(feature: string): boolean };
+        info?: { vendor?: string; architecture?: string; description?: string; isFallbackAdapter?: boolean };
+      } | null>;
+    };
+  };
+  if (!nav.gpu) return { available: false, hasFp16: false };
+  try {
+    const adapter = await nav.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    if (!adapter) return { available: false, hasFp16: false };
+    const desc = [adapter.info?.vendor, adapter.info?.architecture, adapter.info?.description]
+      .filter(Boolean)
+      .join(' ');
+    const isSoftware =
+      Boolean(adapter.info?.isFallbackAdapter) ||
+      /swiftshader|llvmpipe|lavapipe|software|basic render/i.test(desc);
+    if (isSoftware) return { available: false, hasFp16: false };
+    return { available: true, hasFp16: Boolean(adapter.features?.has('shader-f16')) };
+  } catch {
+    return { available: false, hasFp16: false };
+  }
+}
+
+self.onmessage = async (event: MessageEvent<VlmWorkerRequest>) => {
+  const req = event.data;
+
+  if (req.type === 'vlm:init') {
+    const t0 = performance.now();
+    try {
+      const modelBase = (req.modelBaseUrl || MODEL_BASE_URL).replace(/\/+$/, '');
+      env.allowLocalModels = false;
+      env.allowRemoteModels = true;
+      env.remoteHost = `${modelBase}/`;
+      if (env.backends.onnx.wasm) {
+        env.backends.onnx.wasm.wasmPaths = resolveAppAssetUrl('ort-tf/', req.appBaseUrl);
+        env.backends.onnx.wasm.numThreads = self.crossOriginIsolated
+          ? Math.min(self.navigator.hardwareConcurrency || 4, 8)
+          : 1;
+      }
+
+      const gpuCaps =
+        req.backend === 'webgpu'
+          ? await probeWebGpuCapabilities()
+          : { available: false, hasFp16: false };
+      const actualBackend: ExecutionBackend =
+        req.backend === 'webgpu' && gpuCaps.available ? 'webgpu' : 'wasm';
+
+      const dtypeConfig =
+        actualBackend === 'webgpu' && gpuCaps.hasFp16
+          ? ({
+              embed_tokens: 'q4f16',
+              vision_encoder: 'fp16',
+              decoder_model_merged: 'q4f16',
+            } as const)
+          : ({
+              embed_tokens: 'q4',
+              vision_encoder: 'q4',
+              decoder_model_merged: 'q4',
+            } as const);
+
+      const dtypeDescription =
+        actualBackend === 'webgpu' && gpuCaps.hasFp16
+          ? 'embed:q4f16, vision:fp16, decoder:q4f16'
+          : 'embed:q4, vision:q4, decoder:q4';
+
+      if (processor && model && loadedBackend === actualBackend) {
+        post({
+          id: req.id,
+          type: 'vlm:ready',
+          requestedBackend: req.backend,
+          actualBackend,
+          dtypeDescription,
+          downloadBytes: 0,
+          loadMs: performance.now() - t0,
+        });
+        return;
+      }
+
+      const fileTotals = new Map<string, number>();
+      const fileLoaded = new Map<string, number>();
+      const progress_callback = (info: {
+        status?: string;
+        file?: string;
+        loaded?: number;
+        total?: number;
+        progress?: number;
+      }) => {
+        if (info.file) {
+          if (typeof info.total === 'number' && info.total > 0) {
+            fileTotals.set(info.file, info.total);
+          }
+          if (typeof info.loaded === 'number' && info.loaded > 0) {
+            fileLoaded.set(info.file, Math.max(fileLoaded.get(info.file) ?? 0, info.loaded));
+          }
+        }
+        const loadedBytes = Array.from(fileLoaded.values()).reduce((a, b) => a + b, 0);
+        const totalBytes = Array.from(fileTotals.values()).reduce((a, b) => a + b, 0);
+        post({
+          id: req.id,
+          idRef: req.id,
+          type: 'progress',
+          progress: {
+            stage: info.status || 'download',
+            loadedBytes,
+            totalBytes,
+            percent:
+              totalBytes > 0
+                ? Math.min(100, Math.round((loadedBytes / totalBytes) * 100))
+                : info.progress,
+            detail: info.file,
+          },
+        });
+      };
+
+      processor = await AutoProcessor.from_pretrained(VLM_MODEL.repoId, { progress_callback });
+      model = await AutoModelForImageTextToText.from_pretrained(VLM_MODEL.repoId, {
+        device: actualBackend,
+        dtype: dtypeConfig as unknown as 'q4',
+        progress_callback,
+      });
+      loadedBackend = actualBackend;
+
+      const downloadBytes =
+        Array.from(fileTotals.values()).reduce((a, b) => a + b, 0) ||
+        Array.from(fileLoaded.values()).reduce((a, b) => a + b, 0);
+
+      post({
+        id: req.id,
+        type: 'vlm:ready',
+        requestedBackend: req.backend,
+        actualBackend,
+        dtypeDescription,
+        downloadBytes,
+        loadMs: performance.now() - t0,
+      });
+    } catch (err) {
+      post({
+        id: req.id,
+        type: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return;
+  }
+
+  if (req.type === 'vlm:summarize') {
+    const t0 = performance.now();
+    try {
+      if (!processor || !model) {
+        throw new Error('VLM model not initialized');
+      }
+
+      let rawImage: RawImage | null = null;
+      if (req.imagePng && req.imagePng.byteLength > 0) {
+        const blob = new Blob([req.imagePng], { type: 'image/png' });
+        const img = await RawImage.fromBlob(blob);
+        // Bound max edge to 448px to keep vision encoding fast and memory-light.
+        const maxSide = Math.max(img.width, img.height);
+        if (maxSide > 448) {
+          const scale = 448 / maxSide;
+          rawImage = await img.resize(
+            Math.max(28, Math.round(img.width * scale)),
+            Math.max(28, Math.round(img.height * scale)),
+          );
+        } else {
+          rawImage = img;
+        }
+      }
+
+      const content = rawImage
+        ? [
+            { type: 'image' },
+            { type: 'text', text: req.prompt },
+          ]
+        : [{ type: 'text', text: req.prompt }];
+
+      const conversation = [{ role: 'user', content }];
+      const procAny = processor as unknown as {
+        apply_chat_template(
+          conv: unknown,
+          opts: Record<string, unknown>,
+        ): string;
+        (text: string, image?: RawImage): Promise<{ input_ids: { dims: number[] } } & Record<string, unknown>>;
+        batch_decode(ids: unknown, opts: Record<string, unknown>): string[];
+      };
+
+      const chatText = procAny.apply_chat_template(conversation, {
+        add_generation_prompt: true,
+      });
+      const inputs = rawImage ? await procAny(chatText, rawImage) : await procAny(chatText);
+
+      const modelAny = model as unknown as {
+        generate(opts: Record<string, unknown>): Promise<{
+          slice(a: null, b: [number, null]): unknown;
+        }>;
+      };
+
+      const outputIds = await modelAny.generate({
+        ...inputs,
+        max_new_tokens: 110,
+        do_sample: false,
+      });
+
+      const promptLen = inputs.input_ids.dims[inputs.input_ids.dims.length - 1] ?? 0;
+      const decoded = procAny.batch_decode(outputIds.slice(null, [promptLen, null]), {
+        skip_special_tokens: true,
+      });
+
+      post({
+        id: req.id,
+        type: 'vlm:summary',
+        summary: decoded[0] ?? '',
+        elapsedMs: performance.now() - t0,
+      });
+    } catch (err) {
+      post({
+        id: req.id,
+        type: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+};

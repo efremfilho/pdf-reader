@@ -2,7 +2,7 @@
 
 An open-source (MIT), 100% client-side PDF reader that understands multi-column document layout and reads aloud with synchronized sentence and word highlighting — with zero backend servers, zero accounts, and zero document persistence.
 
-> **Current status:** Stage 3 complete (Document pipeline, synchronized Supertonic 3 reading with Custom Highlight, Copy/`.md` download, and streaming Int16 mono MP3 export via self-hosted Mediabunny worker with WAV fallback under strict `worker-src 'self'` CSP). See [docs/decisions.md](docs/decisions.md) for technical decisions and measurements.
+> **Current status:** Stage 4 complete (Document pipeline, synchronized Supertonic 3 reading with Custom Highlight, Markdown & streaming Int16 MP3/WAV export, and 3-tier local visual summaries for tables & figures via Chrome Prompt API → opt-in Qwen3.5-0.8B VLM → caption fallback). See [docs/decisions.md](docs/decisions.md) for technical decisions and measurements.
 
 ## Privacy Guarantees
 

@@ -21,7 +21,15 @@ import { buildReadingQueue } from '../core/tts/reading-queue.ts';
 import { SupertonicTtsEngine } from '../core/tts/supertonic-engine.ts';
 import { DEFAULT_SKIP_OPTIONS, type SkipOptions } from '../core/tts/types.ts';
 import type { Doc, ExecutionBackend, LayoutAnalyzer, LayoutAnalyzerMode } from '../core/types.ts';
+import {
+  runBackgroundVisualSummaries,
+  visualBlockKey,
+} from '../core/visual/background-summarizer.ts';
+import { CaptionOnlyVisualSummarizer } from '../core/visual/caption-summarizer.ts';
+import type { VisualSummarizerId } from '../core/visual/types.ts';
+import { VlmVisualSummarizer } from '../core/visual/vlm-summarizer.ts';
 import { SynchronizedAudioPlayer, type PlayerSnapshot } from './audio-controller.ts';
+import { ChromePromptVisualSummarizer } from './chrome-prompt-summarizer.ts';
 import { LayoutView } from './components/LayoutView.tsx';
 import { PlayerBar } from './components/PlayerBar.tsx';
 import { ReaderView } from './components/ReaderView.tsx';
@@ -31,6 +39,7 @@ import {
   createHeronWorkerClient,
   createPdfWorkerClient,
   createSupertonicWorkerClient,
+  createVlmWorkerClient,
 } from './worker-clients.ts';
 
 type ActiveView = 'reader' | 'layout';
@@ -128,14 +137,28 @@ export function App() {
   const [exportProgress, setExportProgress] = useState<AudioExportProgress | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
 
+  const [vlmOptIn, setVlmOptIn] = useState(false);
+  const [activeSummarizerId, setActiveSummarizerId] = useState<VisualSummarizerId>('caption-only');
+  const [vlmProgressText, setVlmProgressText] = useState<string | null>(null);
+  const [vlmDownloadPercent, setVlmDownloadPercent] = useState<number | null>(null);
+
   const abortRef = useRef<AbortController | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
+  const summaryAbortRef = useRef<AbortController | null>(null);
   const pdfClientRef = useRef<ReturnType<typeof createPdfWorkerClient> | null>(null);
   const heronClientRef = useRef<ReturnType<typeof createHeronWorkerClient> | null>(null);
   const heronInitializedBackendRef = useRef<ExecutionBackend | null>(null);
   const playerRef = useRef<SynchronizedAudioPlayer | null>(null);
   const playerBackendRef = useRef<ExecutionBackend | null>(null);
-  const programmaticScrollUntilRef = useRef<number>(0);
+  const chromeSummarizerRef = useRef<ChromePromptVisualSummarizer | null>(null);
+  const vlmSummarizerRef = useRef<VlmVisualSummarizer | null>(null);
+  const captionSummarizerRef = useRef<CaptionOnlyVisualSummarizer>(new CaptionOnlyVisualSummarizer());
+  const summaryCacheRef = useRef<Map<string, string>>(new Map());
+  const summaryAttemptedRef = useRef<Set<string>>(new Set());
+  const anchorBlockIndexRef = useRef<number>(0);
+  const docRef = useRef<Doc | null>(null);
+
+  docRef.current = doc;
 
   const t = getMessages(uiLang);
 
@@ -213,6 +236,125 @@ export function App() {
     return buildReadingQueue(doc, skipOptions);
   }, [doc, skipOptions]);
 
+  // Keep current reading block index updated for ahead-of-reading background summarization.
+  useEffect(() => {
+    if (!doc) {
+      anchorBlockIndexRef.current = 0;
+      return;
+    }
+    const activeItem = readingQueue[playerState.currentIndex];
+    if (!activeItem) {
+      anchorBlockIndexRef.current = 0;
+      return;
+    }
+    const bIdx = doc.blocks.findIndex((b) => b.id === activeItem.blockId);
+    anchorBlockIndexRef.current = bIdx >= 0 ? bIdx : 0;
+  }, [doc, playerState.currentIndex, readingQueue]);
+
+  // Stable trigger keyed by document source, language, and discovered visual keys
+  // so arriving pages with no new visuals never abort an active summarization pass.
+  const visualSummaryTrigger = useMemo(() => {
+    if (!doc || doc.isScanned) return '';
+    const visualKeys = doc.blocks
+      .filter((b) => b.type === 'table' || b.type === 'figure')
+      .map((b) => visualBlockKey(b))
+      .join('|');
+    return `${source?.id ?? ''}:${doc.language}:${visualKeys}`;
+  }, [doc, source?.id]);
+
+  // Run background visual summarization ahead of reading position whenever a document
+  // has unsummarized tables/figures and either Chrome Prompt API or opt-in VLM is available.
+  useEffect(() => {
+    const activeDoc = docRef.current;
+    if (!visualSummaryTrigger || !activeDoc || activeDoc.isScanned || skipOptions.visualsMode !== 'summary') {
+      return;
+    }
+    const hasPendingVisuals = activeDoc.blocks.some(
+      (b) =>
+        (b.type === 'table' || b.type === 'figure') &&
+        !b.summary &&
+        !summaryAttemptedRef.current.has(visualBlockKey(b)),
+    );
+    if (!hasPendingVisuals) return;
+
+    summaryAbortRef.current?.abort();
+    const controller = new AbortController();
+    summaryAbortRef.current = controller;
+
+    if (!chromeSummarizerRef.current) {
+      chromeSummarizerRef.current = new ChromePromptVisualSummarizer();
+    }
+    if (!vlmSummarizerRef.current) {
+      vlmSummarizerRef.current = new VlmVisualSummarizer(() => createVlmWorkerClient(), backend);
+    }
+    vlmSummarizerRef.current.setBackend(backend);
+    vlmSummarizerRef.current.setEnabled(vlmOptIn);
+
+    const candidates = [
+      chromeSummarizerRef.current,
+      vlmSummarizerRef.current,
+      captionSummarizerRef.current,
+    ];
+
+    void runBackgroundVisualSummaries(
+      () => docRef.current,
+      candidates,
+      () => anchorBlockIndexRef.current,
+      summaryAttemptedRef.current,
+      {
+        onSummarizerSelected: (id) => {
+          if (!controller.signal.aborted) {
+            setActiveSummarizerId(id);
+          }
+        },
+        onModelProgress: (p) => {
+          if (controller.signal.aborted) return;
+          if (p.loadedBytes && p.totalBytes) {
+            setVlmDownloadPercent(Math.min(100, Math.round((p.loadedBytes / p.totalBytes) * 100)));
+            setVlmProgressText(
+              `Qwen3.5-0.8B: ${formatMb(p.loadedBytes)} / ${formatMb(p.totalBytes)}`,
+            );
+          } else if (p.detail) {
+            setVlmProgressText(`Qwen3.5-0.8B: ${p.stage} ${p.detail}`);
+          }
+        },
+        onBlockSummarized: (blockId, blockKey, summary) => {
+          if (controller.signal.aborted) return;
+          // Store synchronously so incremental `onPageReady` rehydration never misses a summary.
+          summaryCacheRef.current.set(blockKey, summary);
+          setVlmProgressText(null);
+          setVlmDownloadPercent(null);
+          void refreshCacheInfo();
+          setDoc((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              blocks: prev.blocks.map((b) =>
+                visualBlockKey(b) === blockKey || b.id === blockId ? { ...b, summary } : b,
+              ),
+            };
+          });
+        },
+        onError: (err) => {
+          if (controller.signal.aborted) return;
+          setVlmProgressText(null);
+          setVlmDownloadPercent(null);
+          console.warn('Visual summarization error:', err);
+        },
+      },
+      controller.signal,
+    ).finally(() => {
+      if (!controller.signal.aborted) {
+        setVlmProgressText(null);
+        setVlmDownloadPercent(null);
+      }
+    });
+
+    return () => {
+      controller.abort();
+    };
+  }, [backend, refreshCacheInfo, skipOptions.visualsMode, visualSummaryTrigger, vlmOptIn]);
+
   const ensurePlayer = useCallback((): SynchronizedAudioPlayer => {
     if (playerRef.current && playerBackendRef.current === backend) {
       return playerRef.current;
@@ -225,9 +367,6 @@ export function App() {
         if (snapshot.status === 'playing' && snapshot.modelDownloadPercent === null) {
           void refreshCacheInfo();
         }
-      },
-      onAutoScrollSentence: () => {
-        programmaticScrollUntilRef.current = performance.now() + 900;
       },
     });
     nextPlayer.setSpeed(speed);
@@ -263,11 +402,11 @@ export function App() {
     playerRef.current?.setAutoScroll(autoScroll);
   }, [autoScroll]);
 
-  // Pause auto-scroll when the user scrolls manually.
+  // Pause auto-scroll immediately when the user scrolls manually via wheel or touch.
+  // (`scrollIntoView()` never fires `wheel` or `touchmove`, so no suppression timer is needed.)
   useEffect(() => {
     if (!doc || view !== 'reader') return;
     const onManualScroll = () => {
-      if (performance.now() < programmaticScrollUntilRef.current) return;
       if (playerState.status === 'playing' || playerState.status === 'buffering') {
         setAutoScroll(false);
       }
@@ -301,9 +440,12 @@ export function App() {
     return () => {
       abortRef.current?.abort();
       exportAbortRef.current?.abort();
+      summaryAbortRef.current?.abort();
       terminatePdfWorker();
       terminateHeronWorker();
       disposePlayer();
+      chromeSummarizerRef.current?.dispose();
+      vlmSummarizerRef.current?.dispose();
     };
   }, [disposePlayer, terminateHeronWorker, terminatePdfWorker]);
 
@@ -402,8 +544,11 @@ export function App() {
       requestedBackend: ExecutionBackend = backend,
     ) => {
       abortRef.current?.abort();
+      summaryAbortRef.current?.abort();
       terminatePdfWorker();
       playerRef.current?.clearDocumentAudio();
+      summaryCacheRef.current.clear();
+      summaryAttemptedRef.current.clear();
       speechLangManualRef.current = false;
 
       const controller = new AbortController();
@@ -480,7 +625,16 @@ export function App() {
           {
             onPageReady: (partialDoc) => {
               if (!controller.signal.aborted) {
-                setDoc(partialDoc);
+                setDoc(() => {
+                  if (summaryCacheRef.current.size === 0) return partialDoc;
+                  return {
+                    ...partialDoc,
+                    blocks: partialDoc.blocks.map((b) => {
+                      const existing = summaryCacheRef.current.get(visualBlockKey(b));
+                      return existing ? { ...b, summary: existing } : b;
+                    }),
+                  };
+                });
               }
             },
             onStatus: (msg) => {
@@ -520,8 +674,12 @@ export function App() {
     abortRef.current = null;
     exportAbortRef.current?.abort();
     exportAbortRef.current = null;
+    summaryAbortRef.current?.abort();
+    summaryAbortRef.current = null;
     terminatePdfWorker();
     playerRef.current?.clearDocumentAudio();
+    summaryCacheRef.current.clear();
+    summaryAttemptedRef.current.clear();
     speechLangManualRef.current = false;
     setSource(null);
     setDoc(null);
@@ -532,6 +690,8 @@ export function App() {
     setErrorMessage(null);
     setExportProgress(null);
     setExportNotice(null);
+    setVlmProgressText(null);
+    setVlmDownloadPercent(null);
     setSettingsOpen(false);
     setCopied(false);
     setAutoScroll(true);
@@ -668,6 +828,8 @@ export function App() {
   const handleClearModels = useCallback(async () => {
     terminateHeronWorker();
     disposePlayer();
+    vlmSummarizerRef.current?.dispose();
+    setVlmOptIn(false);
     await clearDownloadedModelCaches();
     await refreshCacheInfo();
     setStatusMessage(t.modelsCleared);
@@ -850,6 +1012,31 @@ export function App() {
             </label>
 
             <div className="settings-cache">
+              <span className="muted-small" data-testid="visual-summary-status">
+                {activeSummarizerId === 'chrome-prompt-api'
+                  ? t.visualSummaryChrome
+                  : activeSummarizerId === 'vlm-qwen35' || vlmOptIn
+                    ? t.visualSummaryVlm
+                    : t.visualSummaryCaptionOnly}
+              </span>
+              {activeSummarizerId !== 'chrome-prompt-api' && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  data-testid="toggle-vlm-opt-in"
+                  onClick={() => {
+                    const next = !vlmOptIn;
+                    summaryAttemptedRef.current.clear();
+                    setVlmOptIn(next);
+                    if (!next) {
+                      vlmSummarizerRef.current?.setEnabled(false);
+                      setActiveSummarizerId('caption-only');
+                    }
+                  }}
+                >
+                  {vlmOptIn ? t.disableVlmButton : t.enableVlmButton}
+                </button>
+              )}
               <span className="muted-small" data-testid="cache-size">
                 {t.cachedLabel}: {formatMb(cacheBytes)}
               </span>
@@ -910,6 +1097,15 @@ export function App() {
         {exportNotice && !exportProgress && (
           <div className="banner banner-ok" data-testid="audio-export-notice" role="status">
             {exportNotice}
+          </div>
+        )}
+
+        {vlmProgressText && (
+          <div className="banner banner-info" data-testid="vlm-progress-banner" role="status">
+            <span>{vlmProgressText}</span>
+            {vlmDownloadPercent !== null && (
+              <progress max={100} value={vlmDownloadPercent} className="progress-bar" />
+            )}
           </div>
         )}
 
@@ -1072,7 +1268,6 @@ export function App() {
           onSkipOptionsChange={setSkipOptions}
           onBackToReading={() => {
             setAutoScroll(true);
-            programmaticScrollUntilRef.current = performance.now() + 900;
             playerRef.current?.scrollToCurrentSentence();
           }}
         />

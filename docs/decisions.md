@@ -128,3 +128,31 @@ We tested `docling.rs-wasm` in Chromium on three synthetic fixtures (`synthetic-
 - `tsc --noEmit`: 0 errors.
 - Vitest: **36/36 unit tests passing** across 9 test files (including Int16 WAV round-trip, pause scheduling, cached clip reuse, automatic WAV fallback, and AbortSignal cancellation).
 - Playwright E2E: **3/3 specs passing (4.1 m)** — `stage3-export.spec.ts` uploaded `synthetic-en-1col.pdf` via `<input type="file">`, downloaded and verified `synthetic-en-1col.md`, exported `synthetic-en-1col.mp3` via the self-hosted `mp3/mediabunny-mp3-encoder.worker.js` under strict `worker-src 'self'` CSP, verified MP3 headers and decoded the resulting MP3 in Chromium's native `AudioContext.decodeAudioData()` (mono, >15 s duration, non-silent RMS > 0.01), with 0 external JS/WASM requests and 0 console errors.
+
+---
+
+## Stage 4 — 3-Tier Visual Summarization for Tables & Figures (2026-11-28)
+
+### 1. Architecture (`src/core/visual/`, `src/app/chrome-prompt-summarizer.ts`, `vlm.worker.ts`)
+- **DOM-free `VisualSummarizer` interface (`src/core/visual/types.ts`)** with three priority tiers evaluated strictly in order:
+  1. **Level 1 — Chrome Built-in Prompt API (`src/app/chrome-prompt-summarizer.ts`):** Runs on the main window (Chrome's `LanguageModel` API is not available in Web Workers), downloads **0 MB**, and explicitly checks `LanguageModel.availability({ expectedInputs: [{ type: 'image' }, { type: 'text', languages: [lang] }], expectedOutputs: [{ type: 'text', languages: [lang] }] })` so unsupported languages (e.g., Portuguese before Chrome ships multimodal `pt`) fall through cleanly without producing wrong-language summaries.
+  2. **Level 2 — Opt-in Local VLM (`src/core/visual/vlm-summarizer.ts` + `src/core/workers/vlm.worker.ts`):** Strictly disabled by default (0 downloads until the user explicitly enables it in Settings, where the `~716–788 MB` download size is shown upfront). Runs inside an isolated Web Worker using `@huggingface/transformers@4.3.2` with self-hosted `ort-tf/` WASM and `VITE_MODEL_BASE_URL`. Resizes cropped visual PNGs to ≤448 px max edge before vision encoding.
+  3. **Level 3 — Caption-only fallback (`src/core/visual/caption-summarizer.ts`):** Always available, 0 MB, reads only the PDF's own caption.
+- **Selected VLM Candidate (`onnx-community/Qwen3.5-0.8B-ONNX-OPT`, Apache-2.0):**
+  - Chosen over `SmolVLM2-500M` (weak PT support) and `FastVLM-0.5B` (Apple-sample-code license ambiguity, EN-centric).
+  - Supports **201 languages including `pt-BR` and `en`**, runs natively via `qwen3_5` in `@huggingface/transformers@4.3.2` in non-thinking mode by default (`max_new_tokens: 110`, `do_sample: false`), using `embed_tokens: q4f16`, `vision_encoder: fp16`, `decoder_model_merged: q4f16` (~788 MB) on hardware WebGPU with `shader-f16`, and `q4` (~716 MB) on WASM / non-f16 fallback.
+- **Grounded Prompts & Clear AI Attribution (`src/core/visual/prompts.ts`, `ReaderView.tsx`, `markdown.ts`):**
+  - Prompts pass **both** the cropped PNG image and the PDF's extracted caption + reconstructed table cells (`tableRows` / `rawTableText`) so numbers stay grounded in PDF text rather than vision-only guesses.
+  - `cleanSpokenSummary()` strips `<think>...</think>` blocks, Markdown formatting, AI label prefixes, and limits spoken output to at most two concise sentences.
+  - AI summaries are always visually badged (`AI Summary` / `Resumo por IA`) in Reader view and exported as `> **AI Summary:** ...` in Markdown, never disguised as original author text.
+- **Ahead-of-Reading Background Scheduling & Incremental Race-Condition Fixes (`src/core/visual/background-summarizer.ts`, `App.tsx`):**
+  - `orderVisualBlocksAhead()` prioritizes tables/figures immediately ahead of the active reading block index before wrapping around.
+  - Stable geometric keys (`visualBlockKey`: `pageIndex:type:x0,y0`) keep summary caching and attempt tracking immune to block ID renumbering across incremental `onPageReady` updates.
+  - Aborted in-flight summarizations roll back their attempted key so retries never skip visuals; completed summaries write synchronously to `summaryCacheRef` before functional `setDoc` rehydration.
+  - Removed unnecessary `programmaticScrollUntilRef` gating on `wheel` and `touchmove` listeners (`scrollIntoView()` never fires those user input events), making manual scroll pause auto-follow reliably even at 2×–4× speed.
+
+### 2. Verification (Chromium 141 @ 360 px)
+- `tsc --noEmit`: 0 errors.
+- Vitest: **41/41 unit tests passing** across 10 test files (including grounded PT/EN prompt generation, `cleanSpokenSummary`, 3-tier priority & language availability, ahead-of-reading ordering, and abort-retry rollback).
+- Vite build: `dist/assets/vlm.worker-BgGhh4SO.js` (527.5 KB); clean build in 5.21 s.
+- Playwright E2E: **4/4 specs passing (3.6 m)** — `stage1-document.spec.ts` (27.4 s), `stage2-reading.spec.ts` (52.0 s), `stage3-export.spec.ts` (2.2 m), and `stage4-visual-summary.spec.ts` (1.2 s: verifies Chrome Prompt API language-availability gating for `en` vs `pt`, image Blob + extracted table cell prompt payload, `AI Summary` badges in UI and `> **AI Summary:**` in downloaded `.md`, caption-only fallback on `pt`, visible `716–788 MB` VLM opt-in button, 0 unprompted Hugging Face downloads, and 0 console errors).

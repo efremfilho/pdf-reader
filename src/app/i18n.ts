@@ -88,6 +88,15 @@ const MESSAGES = {
     synthesizing: 'Synthesizing…',
     sentenceCounter: (cur: number, total: number) => `${cur} / ${total}`,
     shortcutsHint: 'Space: play/pause · ←/→: sentence · [/]: speed',
+    // Stage 4 visual summaries
+    aiSummaryBadge: 'AI Summary',
+    visualSummaryLabel: 'Visual summaries (tables & charts)',
+    visualSummaryChrome: 'Using Chrome Prompt API (built-in, 0 MB)',
+    visualSummaryVlm: 'Using local VLM (Qwen3.5-0.8B)',
+    visualSummaryCaptionOnly: 'Caption only (no visual model active)',
+    enableVlmButton: 'Download local VLM for visual summaries (~716–788 MB)',
+    disableVlmButton: 'Disable local VLM',
+    loadingVlmStatus: 'Loading visual summary model (Qwen3.5-0.8B)…',
   },
   'pt-BR': {
     appTitle: 'Leitor de PDF',
@@ -169,6 +178,15 @@ const MESSAGES = {
     synthesizing: 'Sintetizando…',
     sentenceCounter: (cur: number, total: number) => `${cur} / ${total}`,
     shortcutsHint: 'Espaço: tocar/pausar · ←/→: frase · [/]: velocidade',
+    // Stage 4 visual summaries
+    aiSummaryBadge: 'Resumo por IA',
+    visualSummaryLabel: 'Resumo de tabelas e gráficos',
+    visualSummaryChrome: 'Usando Prompt API do Chrome (embutida, 0 MB)',
+    visualSummaryVlm: 'Usando VLM local (Qwen3.5-0.8B)',
+    visualSummaryCaptionOnly: 'Só legenda (nenhum modelo visual ativo)',
+    enableVlmButton: 'Baixar VLM local para resumir gráficos/tabelas (~716–788 MB)',
+    disableVlmButton: 'Desativar VLM local',
+    loadingVlmStatus: 'Carregando modelo visual (Qwen3.5-0.8B)…',
   },
 } as const;
 

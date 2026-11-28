@@ -473,6 +473,19 @@ button:disabled {
   padding-top: 8px;
   border-top: 1px solid var(--border);
   font-size: 0.85em;
+  line-height: 1.5;
+}
+
+.ai-summary-badge {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--info-bg);
+  color: var(--info-text);
+  margin-right: 4px;
+  vertical-align: middle;
 }
 
 .table-grid-details {
