@@ -18,6 +18,8 @@ import {
   inspectDownloadedModelCacheBytes,
 } from '../core/model-cache.ts';
 import { buildReadingQueue } from '../core/tts/reading-queue.ts';
+import { KokoroTtsEngine, isKokoroVoice } from '../core/tts/kokoro-engine.ts';
+import { MultiTtsEngine } from '../core/tts/multi-engine.ts';
 import { SupertonicTtsEngine } from '../core/tts/supertonic-engine.ts';
 import { DEFAULT_SKIP_OPTIONS, type SkipOptions } from '../core/tts/types.ts';
 import type { Doc, ExecutionBackend, LayoutAnalyzer, LayoutAnalyzerMode } from '../core/types.ts';
@@ -37,6 +39,7 @@ import { detectUiLang, getMessages, type UiLang } from './i18n.ts';
 import {
   createAudioExportWorkerClient,
   createHeronWorkerClient,
+  createKokoroWorkerClient,
   createPdfWorkerClient,
   createSupertonicWorkerClient,
   createVlmWorkerClient,
@@ -82,6 +85,7 @@ const INITIAL_PLAYER_STATE: PlayerSnapshot = {
   totalSentences: 0,
   activeSentenceId: null,
   activeWord: null,
+  activeTimingSource: null,
   speed: 1.0,
   elapsedSec: 0,
   remainingSec: 0,
@@ -165,8 +169,19 @@ export function App() {
   // Persist ONLY small UI/playback preferences (zero document data ever).
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
+    document.documentElement.lang = uiLang;
     savePrefs({ speed, voice, fontSizePx, theme, skipOptions });
-  }, [fontSizePx, skipOptions, speed, theme, voice]);
+  }, [fontSizePx, skipOptions, speed, theme, uiLang, voice]);
+
+  // Close settings panel with Escape for smooth keyboard navigation.
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSettingsOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [settingsOpen]);
 
   const refreshCacheInfo = useCallback(async () => {
     try {
@@ -360,7 +375,10 @@ export function App() {
       return playerRef.current;
     }
     playerRef.current?.dispose();
-    const engine = new SupertonicTtsEngine(createSupertonicWorkerClient(), backend);
+    const engine = new MultiTtsEngine(
+      new SupertonicTtsEngine(() => createSupertonicWorkerClient(), backend),
+      new KokoroTtsEngine(() => createKokoroWorkerClient(), backend),
+    );
     const nextPlayer = new SynchronizedAudioPlayer(engine, {
       onStateChange: (snapshot) => {
         setPlayerState(snapshot);
@@ -383,6 +401,13 @@ export function App() {
       setSpeechLang(doc.language);
     }
   }, [doc, speechLang]);
+
+  // Kokoro is English-only: fall back cleanly to Supertonic 3 when reading Portuguese.
+  useEffect(() => {
+    if (speechLang === 'pt' && isKokoroVoice(voice)) {
+      setVoice('F1');
+    }
+  }, [speechLang, voice]);
 
   useEffect(() => {
     if (!doc || doc.isScanned) return;
@@ -543,9 +568,12 @@ export function App() {
       requestedAnalyzer: LayoutAnalyzerMode = analyzerMode,
       requestedBackend: ExecutionBackend = backend,
     ) => {
+      const hadInFlightExtraction = Boolean(abortRef.current && !abortRef.current.signal.aborted);
       abortRef.current?.abort();
       summaryAbortRef.current?.abort();
-      terminatePdfWorker();
+      if (hadInFlightExtraction) {
+        terminatePdfWorker();
+      }
       playerRef.current?.clearDocumentAudio();
       summaryCacheRef.current.clear();
       summaryAttemptedRef.current.clear();
@@ -565,7 +593,9 @@ export function App() {
       setStatusMessage('');
       setPlayerState({ ...INITIAL_PLAYER_STATE, speed });
 
-      const pdfClient = createPdfWorkerClient();
+      // Reuse warm pdf.worker across documents (document state is cleared via `pdf:close`)
+      // so opening PDFs while offline never needs to re-fetch `pdf.worker.min.mjs`.
+      const pdfClient = pdfClientRef.current ?? createPdfWorkerClient();
       pdfClientRef.current = pdfClient;
 
       try {
@@ -580,7 +610,7 @@ export function App() {
               terminateHeronWorker();
               const heronClient = createHeronWorkerClient();
               heronClientRef.current = heronClient;
-              setStatusMessage(`Loading Docling Heron (${requestedBackend})…`);
+              setStatusMessage(t.loadingHeronStatus(requestedBackend));
               const initRes = await heronClient.init(requestedBackend, (p) => {
                 if (p.loadedBytes && p.totalBytes) {
                   setDownloadPercent(Math.round((p.loadedBytes / p.totalBytes) * 100));
@@ -648,13 +678,15 @@ export function App() {
       } catch (err) {
         if ((err as Error)?.name !== 'AbortError' && !controller.signal.aborted) {
           setErrorMessage(err instanceof Error ? err.message : String(err));
+          terminatePdfWorker();
         }
       } finally {
         if (abortRef.current === controller) {
+          abortRef.current = null;
           setIsProcessing(false);
           setDownloadPercent(null);
           setStatusMessage('');
-          terminatePdfWorker();
+          void pdfClientRef.current?.close();
         }
       }
     },
@@ -664,19 +696,25 @@ export function App() {
       refreshCacheInfo,
       speed,
       t.heronFallbackNotice,
+      t.loadingHeronStatus,
       terminateHeronWorker,
       terminatePdfWorker,
     ],
   );
 
   const handleCloseDocument = useCallback(() => {
+    const hadInFlightExtraction = Boolean(abortRef.current && !abortRef.current.signal.aborted);
     abortRef.current?.abort();
     abortRef.current = null;
     exportAbortRef.current?.abort();
     exportAbortRef.current = null;
     summaryAbortRef.current?.abort();
     summaryAbortRef.current = null;
-    terminatePdfWorker();
+    if (hadInFlightExtraction) {
+      terminatePdfWorker();
+    } else {
+      void pdfClientRef.current?.close();
+    }
     playerRef.current?.clearDocumentAudio();
     summaryCacheRef.current.clear();
     summaryAttemptedRef.current.clear();
@@ -875,7 +913,7 @@ export function App() {
         <div className="topbar-actions">
           {source && (
             <>
-              <div className="segmented" role="tablist" aria-label="View mode">
+              <div className="segmented" role="tablist" aria-label={t.viewModeAria}>
                 <button
                   type="button"
                   role="tab"
@@ -1134,7 +1172,17 @@ export function App() {
               <h1 className="empty-title">{t.dropTitle}</h1>
               <p className="muted-small">{t.dropSubtitle}</p>
               <div className="action-row centered">
-                <label className="btn-primary file-label" tabIndex={0}>
+                <label
+                  className="btn-primary file-label"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      const input = e.currentTarget.querySelector<HTMLInputElement>('input[type="file"]');
+                      input?.click();
+                    }
+                  }}
+                >
                   {t.choosePdf}
                   <input
                     type="file"
@@ -1185,7 +1233,7 @@ export function App() {
                     data-testid="sample-scanned"
                     onClick={() => void handleLoadFixture(scannedFixtureUrl, 'synthetic-scanned.pdf')}
                   >
-                    Scanned
+                    {t.sampleScanned}
                   </button>
                 </div>
               </div>

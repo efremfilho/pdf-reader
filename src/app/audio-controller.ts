@@ -25,6 +25,7 @@ export interface PlayerSnapshot {
   totalSentences: number;
   activeSentenceId: string | null;
   activeWord: string | null;
+  activeTimingSource: 'native' | 'estimated' | null;
   speed: number;
   elapsedSec: number;
   remainingSec: number;
@@ -299,7 +300,9 @@ export class SynchronizedAudioPlayer {
       this.callbacks.onAutoScrollSentence?.(item.sentenceId);
     }
 
-    if (!this.modelLoaded) {
+    const engineLoaded = this.engine.isLoaded ? this.engine.isLoaded(this.voice) : this.modelLoaded;
+    if (!engineLoaded) {
+      const engineLabel = this.engine.displayNameForVoice?.(this.voice) ?? 'Supertonic 3';
       this.status = 'loading-model';
       this.emitState();
       try {
@@ -312,12 +315,12 @@ export class SynchronizedAudioPlayer {
             );
             const mbLoaded = (p.loadedBytes / 1048576).toFixed(1);
             const mbTotal = (p.totalBytes / 1048576).toFixed(1);
-            this.modelProgressText = `Supertonic 3: ${mbLoaded} / ${mbTotal} MB`;
+            this.modelProgressText = `${engineLabel}: ${mbLoaded} / ${mbTotal} MB`;
           } else if (p.detail) {
-            this.modelProgressText = `Supertonic 3: ${p.stage} ${p.detail}`;
+            this.modelProgressText = `${engineLabel}: ${p.stage} ${p.detail}`;
           }
           this.emitState();
-        });
+        }, this.voice);
         this.modelLoaded = true;
         this.modelProgressText = null;
         this.modelDownloadPercent = null;
@@ -569,6 +572,7 @@ export class SynchronizedAudioPlayer {
       totalSentences: this.queue.length,
       activeSentenceId: this.queue[this.currentIndex]?.sentenceId ?? null,
       activeWord: this.activeWord,
+      activeTimingSource: this.activeClip?.timingSource ?? null,
       speed: this.speed,
       elapsedSec: times.elapsedSec,
       remainingSec: times.remainingSec,

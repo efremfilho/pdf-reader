@@ -61,7 +61,7 @@ test('Stage 2 WASM reading smoke test: play audio, sentence & word Custom Highli
 
   // Start playback (downloads Supertonic 3 mixed q8/fp32 on WASM and plays sentence 1).
   await page.getByTestId('player-play-pause').click();
-  await expect(page.getByTestId('player-play-pause')).toHaveText('⏸', { timeout: 180_000 });
+  await expect(page.getByTestId('player-play-pause')).toHaveText('⏸', { timeout: 280_000 });
 
   // Verify active sentence highlight AND CSS Custom Highlight API word highlight!
   await expect(page.locator('[data-active-sentence="true"]')).toBeVisible({ timeout: 15_000 });

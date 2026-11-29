@@ -63,6 +63,19 @@ function copyOnnxRuntimeAssets(): Plugin {
     configureServer() {
       sync();
     },
+    closeBundle() {
+      // Workers resolve ONNX Runtime WASM strictly via self-hosted `ort/` and `ort-tf/`.
+      // Remove Vite's unused hashed `assets/ort-wasm-*.wasm` duplicates (~69 MB raw)
+      // to keep GitHub Pages and future Chrome Extension bundles lean.
+      const assetsDir = path.resolve(__dirname, 'dist/assets');
+      if (fs.existsSync(assetsDir)) {
+        for (const file of fs.readdirSync(assetsDir)) {
+          if (file.startsWith('ort-wasm-') && file.endsWith('.wasm')) {
+            fs.rmSync(path.join(assetsDir, file), { force: true });
+          }
+        }
+      }
+    },
   };
 }
 

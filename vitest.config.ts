@@ -4,5 +4,10 @@ export default defineConfig({
   test: {
     include: ['tests/unit/**/*.test.ts'],
     environment: 'node',
+    server: {
+      deps: {
+        inline: ['phonemize'],
+      },
+    },
   },
 });

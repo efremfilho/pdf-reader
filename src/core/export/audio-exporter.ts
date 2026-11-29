@@ -102,16 +102,16 @@ export async function exportReadingQueueAudio(
           ? `${(p.loadedBytes / 1048576).toFixed(1)} / ${(p.totalBytes / 1048576).toFixed(1)} MB`
           : p.detail,
     });
-  });
+  }, voice);
 
   checkAbort();
 
-  // Determine actual sample rate from first cached clip or default Supertonic sample rate.
-  let sampleRate: number = SUPERTONIC_MODEL.sampleRate;
+  // Determine actual sample rate from first cached clip or active engine/voice rate.
   const firstCached = getCachedClip?.(queue[0]!.sentenceId);
-  if (firstCached) {
-    sampleRate = firstCached.sampleRate;
-  }
+  const sampleRate: number =
+    firstCached?.sampleRate ??
+    engine.sampleRateForVoice?.(voice) ??
+    SUPERTONIC_MODEL.sampleRate;
 
   const runPass = async (preferMp3: boolean): Promise<AudioExportResult> => {
     const started = await encoder.start(sampleRate, preferMp3);

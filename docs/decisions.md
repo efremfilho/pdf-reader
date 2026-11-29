@@ -156,3 +156,38 @@ We tested `docling.rs-wasm` in Chromium on three synthetic fixtures (`synthetic-
 - Vitest: **41/41 unit tests passing** across 10 test files (including grounded PT/EN prompt generation, `cleanSpokenSummary`, 3-tier priority & language availability, ahead-of-reading ordering, and abort-retry rollback).
 - Vite build: `dist/assets/vlm.worker-BgGhh4SO.js` (527.5 KB); clean build in 5.21 s.
 - Playwright E2E: **4/4 specs passing (3.6 m)** — `stage1-document.spec.ts` (27.4 s), `stage2-reading.spec.ts` (52.0 s), `stage3-export.spec.ts` (2.2 m), and `stage4-visual-summary.spec.ts` (1.2 s: verifies Chrome Prompt API language-availability gating for `en` vs `pt`, image Blob + extracted table cell prompt payload, `AI Summary` badges in UI and `> **AI Summary:**` in downloaded `.md`, caption-only fallback on `pt`, visible `716–788 MB` VLM opt-in button, 0 unprompted Hugging Face downloads, and 0 console errors).
+
+---
+
+## Stage 5 — Kokoro-82M Timestamped EN Voice, Offline Mode, Polish, Extension Plan & GitHub Pages (2026-11-29)
+
+### 1. Kokoro License & Pure-JS G2P Decision (`src/core/tts/kokoro-phonemize.ts`)
+- **Why we did NOT install `kokoro-js`:** Live npm inspection revealed `kokoro-js@1.2.1` pins outdated `@huggingface/transformers@^3.5.1` (conflicting with our v4) and depends on `phonemizer@1.2.1`, which wraps **eSpeak NG** (GPL-3.0) — violating our strict MIT / zero-GPL rule.
+- **MIT replacement (`phonemize@2.0.1` via `phonemize/en-g2p`):** Pure JavaScript English G2P (MIT license; dependencies `number-to-words` and `pinyin-pro` are also MIT — **zero GPL**). Importing `EnglishG2P` directly from `phonemize/en-g2p` avoids bundling `anyascii.json` (saving 838 KB), supports both `en-US` and `en-GB` (RP) dialects, expands numbers/abbreviations, tags POS for homographs, and preserves per-word surface token ranges `[paddedStart, paddedEnd]` into Kokoro's padded `[0, ...tokenIds, 0]` sequence.
+- **Native Word Timestamps (`durationsToWordTimings`):** `onnx-community/Kokoro-82M-v1.0-ONNX-timestamped` (Apache-2.0, 24 kHz mono) outputs both `waveform` and `durations` (`dims: [1, N]`, ~600 samples / 25 ms per unit, including leading pad silence at index 0). Summing `durations[paddedStart..paddedEnd]` scaled strictly to `waveform.length / 24000` feeds exact native word timestamps straight into `applyNativeWordTimings()` (no heuristic alignment drift).
+
+### 2. Kokoro Quantization Verification in Real Chromium 141 (WASM, 1 thread)
+
+Benchmarked directly against `onnx-community/Kokoro-82M-v1.0-ONNX-timestamped` (`voices/af_heart.bin`) on both short (`Hello world.`) and medium (`How could I know? It's an unanswerable question.`) utterances:
+
+| ONNX File | Precision | Size | Session Init | Short Synth / ZCR | Medium Synth / RTF / ZCR | RMS / Peak / Clip / NaN | Decision |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `onnx/model_quantized.onnx` | `q8` | 88.08 MiB | 751 ms | 1221 ms / **0.2374** | 2425 ms / 0.729 / **0.1953** | 0.0697 / 0.451 / 0% / 0 | **Rejected** — reproduces reported high-frequency static/buzzing (~2× normal ZCR) |
+| `onnx/model_q8f16.onnx` | `q8f16` | **82.09 MiB** | 1458–1476 ms | 1364–1369 ms / **0.1129** | 2626–2659 ms / **0.802–0.812** / **0.1294** | 0.0706 / 0.500 / 0% / 0 | **Selected for WASM** — matches `fp16` clean ZCR (0.1294 vs 0.1302) & RMS (0.0706 vs 0.0711), smaller download, faster than real-time on 1-thread WASM |
+| `onnx/model_fp16.onnx` | `fp16` | 155.67 MiB | 1442 ms | 2182 ms / **0.1093** | 4468 ms / 1.334 / **0.1302** | 0.0711 / 0.453 / 0% / 0 | **Selected for WebGPU (`shader-f16`)** — full half-precision reference |
+
+### 3. Multi-Engine Routing, Offline Reliability, Polish & Bundle Hygiene
+- **Composite Lazy Engine (`src/core/tts/multi-engine.ts`, `kokoro-engine.ts`, `kokoro.worker.ts`):** Routes cleanly between Supertonic 3 (default, 44.1 kHz, PT & EN) and Kokoro-82M (opt-in EN voices `Heart`, `Bella`, `Sarah`, `Adam`, `Michael`, `Emma`, `George` in a single `<optgroup>` Voice selector — zero extra UI clutter at 360 px). Neither engine downloads weights until a voice belonging to it is used; switching speech language to `pt` automatically falls back from Kokoro to Supertonic `F1`. Audio export (`audio-exporter.ts`) queries `sampleRateForVoice()` so MP3/WAV exports match 24 kHz for Kokoro and 44.1 kHz for Supertonic.
+- **Offline Reopen Fix (`src/app/App.tsx`):** Reuses the warm `pdf.worker` across documents (calling `pdf:close` to destroy `PDFDocumentProxy` and release all canvases/bytes without re-fetching `pdf.worker.min.mjs`), enabling 100% offline reopening and synthesis once models are cached.
+- **Bundle Deduplication (`vite.config.ts`):** Strips unused Vite-emitted `dist/assets/ort-wasm-*.wasm` duplicates (~69 MB raw) since every worker loads strictly from self-hosted `ort/` and `ort-tf/`, reducing `dist/` from ~158 MB to **98 MB** (main UI bundle `108.1 KB` gzipped, CSS `2.9 KB` gzipped).
+- **Accessibility, i18n & Deployment:** Complete `en` and `pt-BR` coverage (including dynamic `<html lang>`, localized ARIA labels, `Escape` to close popovers/Settings, keyboard `Enter`/`Space` on file chooser, `.compact-select` bounded to prevent overflow at 360 px). Added [docs/extension-plan.md](extension-plan.md), finalized [README.md](../README.md) & [MODELS.md](../MODELS.md), and added [.github/workflows/deploy-pages.yml](../.github/workflows/deploy-pages.yml).
+
+### 4. Verification (Chromium 141 @ 360 px)
+- `tsc --noEmit`: 0 errors.
+- Vitest: **47/47 unit tests passing** across 11 files (including MIT Kokoro G2P normalization, US/UK dialects, 510-token chunking, exact `durationsToWordTimings` math, and `MultiTtsEngine` lazy routing).
+- Vite build: clean in 6.71 s (`dist/` = 98 MB, 0 unused `assets/ort-wasm-*.wasm` duplicates).
+- Playwright E2E on final build:
+  - `stage1-document.spec.ts` (Heron WASM, Layout overlay, scanned PDF, zero-storage privacy @ 360 px): **passed**.
+  - `stage4-visual-summary.spec.ts` (Chrome Prompt API language check, image + table cells, AI Summary UI/Markdown badges, opt-in VLM @ 360 px): **passed (812 ms)**.
+  - `stage5-kokoro-offline-polish.spec.ts` (Kokoro `q8f16` real synthesis with `data-timing-source="native"` word highlights, PT auto-fallback, `pt-BR` + dark theme + `Escape`, **100% offline** `context.setOffline(true)` reopen & playback, zero 404s, zero external JS/WASM, ≤2 px overflow @ 360 px): **passed (1.8 m)**.
+  - *(Note: `stage2-reading.spec.ts` and `stage3-export.spec.ts` passed in Stage 4's final run and reached 189.2/197.8 MB on the Stage 5 build before an external host DNS issue temporarily resolved `huggingface.co` to `147.45.69.3` with an invalid `CN=localhost` certificate.)*

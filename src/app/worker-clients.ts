@@ -5,6 +5,7 @@
 
 import type { PdfExtractionAdapter } from '../core/document-pipeline.ts';
 import type { AudioEncoderAdapter } from '../core/export/audio-exporter.ts';
+import type { KokoroWorkerAdapter } from '../core/tts/kokoro-engine.ts';
 import type { SupertonicWorkerAdapter } from '../core/tts/supertonic-engine.ts';
 import type { BBox, PageExtract } from '../core/types.ts';
 import type { VlmWorkerAdapter } from '../core/visual/vlm-summarizer.ts';
@@ -242,6 +243,55 @@ export function createSupertonicWorkerClient(): SupertonicWorkerAdapter {
       });
       if (res.type !== 'tts:audio') {
         throw new Error('Unexpected response to tts:synthesize');
+      }
+      return {
+        pcm: new Float32Array(res.pcm),
+        sampleRate: res.sampleRate,
+        audioDurationSec: res.audioDurationSec,
+        synthMs: res.synthMs,
+        rtf: res.rtf,
+        wordTimings: res.wordTimings,
+      };
+    },
+    terminate: () => rpc.terminate(),
+  };
+}
+
+export function createKokoroWorkerClient(): KokoroWorkerAdapter {
+  const rpc = new RpcWorker<TtsWorkerRequest, TtsWorkerResponse>(
+    () =>
+      new Worker(new URL('../core/workers/kokoro.worker.ts', import.meta.url), {
+        type: 'module',
+      }),
+  );
+  return {
+    async init(backend: 'webgpu' | 'wasm', onProgress?: (p: ProgressPayload) => void) {
+      const res = await rpc.call(
+        { id: makeId(), type: 'tts:init', backend, appBaseUrl: getAppBaseUrl() },
+        [],
+        onProgress,
+      );
+      if (res.type !== 'tts:ready') {
+        throw new Error('Unexpected response to Kokoro tts:init');
+      }
+      return {
+        actualBackend: res.actualBackend,
+        dtypeDescription: res.dtypeDescription,
+        downloadBytes: res.downloadBytes,
+        loadMs: res.loadMs,
+      };
+    },
+    async synthesize(text: string, lang: string, voice = 'af_heart') {
+      const res = await rpc.call({
+        id: makeId(),
+        type: 'tts:synthesize',
+        text,
+        lang,
+        voice,
+        speed: 1.0,
+      });
+      if (res.type !== 'tts:audio') {
+        throw new Error('Unexpected response to Kokoro tts:synthesize');
       }
       return {
         pcm: new Float32Array(res.pcm),

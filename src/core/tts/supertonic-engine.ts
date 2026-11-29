@@ -44,21 +44,45 @@ export interface SupertonicWorkerAdapter {
 
 export class SupertonicTtsEngine implements TtsEngine {
   readonly id = 'supertonic-3';
-  private readonly adapter: SupertonicWorkerAdapter;
+  private readonly createAdapter: () => SupertonicWorkerAdapter;
+  private adapter: SupertonicWorkerAdapter | null = null;
   private readonly backend: ExecutionBackend;
   private loaded = false;
   private loadPromise: Promise<void> | null = null;
   actualBackend: ExecutionBackend;
 
-  constructor(adapter: SupertonicWorkerAdapter, backend: ExecutionBackend) {
-    this.adapter = adapter;
+  constructor(
+    adapterOrFactory: SupertonicWorkerAdapter | (() => SupertonicWorkerAdapter),
+    backend: ExecutionBackend,
+  ) {
+    if (typeof adapterOrFactory === 'function') {
+      this.createAdapter = adapterOrFactory;
+    } else {
+      this.adapter = adapterOrFactory;
+      this.createAdapter = () => adapterOrFactory;
+    }
     this.backend = backend;
     this.actualBackend = backend;
+  }
+
+  isLoaded(): boolean {
+    return this.loaded;
+  }
+
+  displayNameForVoice(): string {
+    return 'Supertonic 3';
+  }
+
+  sampleRateForVoice(): number {
+    return SUPERTONIC_MODEL.sampleRate;
   }
 
   async load(onProgress?: (progress: ProgressPayload) => void): Promise<void> {
     if (this.loaded) return;
     if (!this.loadPromise) {
+      if (!this.adapter) {
+        this.adapter = this.createAdapter();
+      }
       this.loadPromise = this.adapter
         .init(this.backend, onProgress)
         .then((info) => {
@@ -81,6 +105,9 @@ export class SupertonicTtsEngine implements TtsEngine {
     if (!this.loaded) {
       await this.load();
     }
+    if (!this.adapter) {
+      throw new Error('Supertonic 3 worker adapter not initialized');
+    }
     const res = await this.adapter.synthesize(
       text,
       options.lang,
@@ -100,6 +127,7 @@ export class SupertonicTtsEngine implements TtsEngine {
   dispose(): void {
     this.loaded = false;
     this.loadPromise = null;
-    this.adapter.terminate();
+    this.adapter?.terminate();
+    this.adapter = null;
   }
 }

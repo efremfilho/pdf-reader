@@ -849,4 +849,5 @@ button:disabled {
   padding: 4px 6px;
   font: inherit;
   font-size: 0.78rem;
+  max-width: 124px;
 }

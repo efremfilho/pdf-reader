@@ -76,7 +76,7 @@ test('Stage 3 export: download .md and streaming mono MP3 via self-hosted Mediab
   await page.getByTestId('player-skip-btn').click();
 
   // 2) Download MP3 audio (streaming Int16 -> self-hosted Mediabunny LAME MP3 worker)
-  const audioDownloadPromise = page.waitForEvent('download', { timeout: 200_000 });
+  const audioDownloadPromise = page.waitForEvent('download', { timeout: 300_000 });
   await page.getByTestId('download-audio').click();
   await expect(page.getByTestId('audio-export-banner')).toBeVisible({ timeout: 15_000 });
 

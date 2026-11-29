@@ -50,6 +50,23 @@ export const SUPERTONIC_MODEL = {
   },
 } as const;
 
+export const KOKORO_MODEL = {
+  repoId: 'onnx-community/Kokoro-82M-v1.0-ONNX-timestamped',
+  upstreamRepoId: 'hexgrad/Kokoro-82M',
+  license: 'Apache-2.0',
+  sampleRate: 24_000,
+  files: {
+    // Verified in Chromium 141: q8 (model_quantized.onnx) exhibits elevated high-frequency static
+    // (ZCR 0.20-0.24), whereas q8f16 (~86 MB) and fp16 (~163 MB) produce clean natural audio.
+    webgpu: 'onnx/model_fp16.onnx',
+    wasm: 'onnx/model_q8f16.onnx',
+  },
+  approxBytes: {
+    webgpuFp16: 163_200_000,
+    wasmQ8f16: 86_100_000,
+  },
+} as const;
+
 export const VLM_MODEL = {
   repoId: 'onnx-community/Qwen3.5-0.8B-ONNX-OPT',
   upstreamRepoId: 'Qwen/Qwen3.5-0.8B',

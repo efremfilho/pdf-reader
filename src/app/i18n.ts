@@ -19,7 +19,7 @@ const MESSAGES = {
     trySample: 'Or try a built-in test PDF:',
     modelsTitle: 'Local AI Models',
     modelsInfo:
-      'Downloaded once from Hugging Face Hub: Layout AI (~171 MB WebGPU / ~69 MB WASM) and Supertonic 3 voice (~200 MB WebGPU / ~207 MB WASM).',
+      'Downloaded once from Hugging Face Hub: Layout AI (~171 MB WebGPU / ~69 MB WASM), Supertonic 3 voice (~200 MB WebGPU / ~207 MB WASM), and optional Kokoro 82M EN voice with word timestamps (~163 MB WebGPU / ~86 MB WASM).',
     webgpuReady: 'WebGPU ready',
     wasmFallback: 'WASM mode (slower than WebGPU)',
     cachedLabel: 'Cached models',
@@ -29,6 +29,7 @@ const MESSAGES = {
     analyzerHeron: 'Docling Heron (AI)',
     analyzerHeuristic: 'Heuristic (instant, no download)',
     backendLabel: 'Backend',
+    viewModeAria: 'View mode',
     viewReader: 'Reader',
     viewLayout: 'Layout',
     copyMarkdown: 'Copy Markdown',
@@ -97,6 +98,12 @@ const MESSAGES = {
     enableVlmButton: 'Download local VLM for visual summaries (~716–788 MB)',
     disableVlmButton: 'Disable local VLM',
     loadingVlmStatus: 'Loading visual summary model (Qwen3.5-0.8B)…',
+    // Stage 5 polish & Kokoro EN
+    readingProgressAria: 'Reading progress',
+    voiceGroupSupertonic: 'Supertonic 3 (PT & EN)',
+    voiceGroupKokoro: 'Kokoro 82M (EN · word timestamps)',
+    loadingHeronStatus: (b: string) => `Loading Docling Heron (${b})…`,
+    sampleScanned: 'Scanned',
   },
   'pt-BR': {
     appTitle: 'Leitor de PDF',
@@ -109,7 +116,7 @@ const MESSAGES = {
     trySample: 'Ou teste com um PDF sintético:',
     modelsTitle: 'Modelos de IA locais',
     modelsInfo:
-      'Baixados uma única vez do Hugging Face Hub: IA de layout (~171 MB WebGPU / ~69 MB WASM) e voz Supertonic 3 (~200 MB WebGPU / ~207 MB WASM).',
+      'Baixados uma única vez do Hugging Face Hub: IA de layout (~171 MB WebGPU / ~69 MB WASM), voz Supertonic 3 (~200 MB WebGPU / ~207 MB WASM) e voz opcional Kokoro 82M em inglês com timestamps (~163 MB WebGPU / ~86 MB WASM).',
     webgpuReady: 'WebGPU pronto',
     wasmFallback: 'Modo WASM (mais lento que WebGPU)',
     cachedLabel: 'Modelos em cache',
@@ -119,6 +126,7 @@ const MESSAGES = {
     analyzerHeron: 'Docling Heron (IA)',
     analyzerHeuristic: 'Heurístico (instantâneo, sem download)',
     backendLabel: 'Motor',
+    viewModeAria: 'Modo de visualização',
     viewReader: 'Leitor',
     viewLayout: 'Layout',
     copyMarkdown: 'Copiar Markdown',
@@ -187,6 +195,12 @@ const MESSAGES = {
     enableVlmButton: 'Baixar VLM local para resumir gráficos/tabelas (~716–788 MB)',
     disableVlmButton: 'Desativar VLM local',
     loadingVlmStatus: 'Carregando modelo visual (Qwen3.5-0.8B)…',
+    // Stage 5 polish & Kokoro EN
+    readingProgressAria: 'Progresso da leitura',
+    voiceGroupSupertonic: 'Supertonic 3 (PT e EN)',
+    voiceGroupKokoro: 'Kokoro 82M (EN · timestamps por palavra)',
+    loadingHeronStatus: (b: string) => `Carregando Docling Heron (${b})…`,
+    sampleScanned: 'Escaneado',
   },
 } as const;
 

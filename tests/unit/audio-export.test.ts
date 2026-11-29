@@ -98,6 +98,7 @@ describe('audio export helpers & streaming Int16 pipeline', () => {
       speechStartSec: 0,
       speechEndSec: 1,
       words: [],
+      timingSource: 'estimated',
     };
 
     const mockEngine: TtsEngine = {

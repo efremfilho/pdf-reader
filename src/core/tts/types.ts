@@ -38,7 +38,10 @@ export interface TtsSynthesisResult {
 
 export interface TtsEngine {
   readonly id: string;
-  load(onProgress?: (progress: ProgressPayload) => void): Promise<void>;
+  load(onProgress?: (progress: ProgressPayload) => void, voice?: string): Promise<void>;
+  isLoaded?(voice?: string): boolean;
+  displayNameForVoice?(voice?: string): string;
+  sampleRateForVoice?(voice?: string): number;
   voices(lang: string): TtsVoiceInfo[];
   synthesize(text: string, options: TtsSynthesizeOptions): Promise<TtsSynthesisResult>;
   dispose(): void;

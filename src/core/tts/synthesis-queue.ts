@@ -23,6 +23,7 @@ export interface SynthesizedClip {
   speechStartSec: number;
   speechEndSec: number;
   words: WordSpan[];
+  timingSource: 'native' | 'estimated';
 }
 
 export interface SynthesisQueueCallbacks {
@@ -238,16 +239,16 @@ export class SynthesisQueue {
         });
 
         const bounds = detectSpeechBounds(result.pcm, result.sampleRate);
-        const timedWords =
-          result.wordTimings && result.wordTimings.length > 0
-            ? applyNativeWordTimings(item.displayWords, result.wordTimings)
-            : estimateWordTimings(
-                item.displayText,
-                item.displayWords,
-                bounds.speechStartSec,
-                bounds.speechEndSec,
-                item.spokenText,
-              );
+        const hasNativeTimings = Boolean(result.wordTimings && result.wordTimings.length > 0);
+        const timedWords = hasNativeTimings
+          ? applyNativeWordTimings(item.displayWords, result.wordTimings!)
+          : estimateWordTimings(
+              item.displayText,
+              item.displayWords,
+              bounds.speechStartSec,
+              bounds.speechEndSec,
+              item.spokenText,
+            );
 
         const wavBuffer = encodeMonoWav(result.pcm, result.sampleRate);
         const clip: SynthesizedClip = {
@@ -259,6 +260,7 @@ export class SynthesisQueue {
           speechStartSec: bounds.speechStartSec,
           speechEndSec: bounds.speechEndSec,
           words: timedWords,
+          timingSource: hasNativeTimings ? 'native' : 'estimated',
         };
 
         this.cache.set(key, clip);

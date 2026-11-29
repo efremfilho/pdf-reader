@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { KOKORO_VOICES } from '../../core/tts/kokoro-engine.ts';
 import { SUPERTONIC_VOICES } from '../../core/tts/supertonic-engine.ts';
 import type { SkipOptions, VisualReadMode } from '../../core/tts/types.ts';
 import type { PlayerSnapshot } from '../audio-controller.ts';
@@ -50,12 +51,25 @@ export function PlayerBar({
 }: PlayerBarProps) {
   const [openPopover, setOpenPopover] = useState<'speed' | 'skip' | null>(null);
 
+  useEffect(() => {
+    if (!openPopover) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenPopover(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [openPopover]);
+
   const isBusy = state.status === 'loading-model' || state.status === 'buffering';
   const isPlaying = state.status === 'playing';
   const disabled = state.totalSentences === 0;
 
   return (
-    <div className="player-dock" data-testid="player-bar">
+    <div
+      className="player-dock"
+      data-testid="player-bar"
+      data-timing-source={state.activeTimingSource ?? ''}
+    >
       {showBackToReading && (
         <button
           type="button"
@@ -191,7 +205,7 @@ export function PlayerBar({
           <input
             type="range"
             className="player-scrubber"
-            aria-label="Reading progress"
+            aria-label={messages.readingProgressAria}
             min={0}
             max={Math.max(0, state.totalSentences - 1)}
             value={Math.min(state.currentIndex, Math.max(0, state.totalSentences - 1))}
@@ -274,11 +288,22 @@ export function PlayerBar({
               data-testid="voice-select"
               onChange={(e) => onVoiceChange(e.target.value)}
             >
-              {SUPERTONIC_VOICES.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.id}
-                </option>
-              ))}
+              <optgroup label={messages.voiceGroupSupertonic}>
+                {SUPERTONIC_VOICES.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.id}
+                  </option>
+                ))}
+              </optgroup>
+              {speechLang === 'en' && (
+                <optgroup label={messages.voiceGroupKokoro}>
+                  {KOKORO_VOICES.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
 
             <button
