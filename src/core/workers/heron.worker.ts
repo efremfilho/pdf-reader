@@ -11,7 +11,7 @@
  */
 
 import type * as OrtNamespace from 'onnxruntime-web';
-import { HERON_MODELS, MODEL_BASE_URL, resolveAppAssetUrl } from '../config.ts';
+import { HERON_MODELS, MODEL_BASE_URL } from '../config.ts';
 import {
   HERON_INPUT_SIZE,
   decodeHeronDetections,
@@ -20,6 +20,7 @@ import {
   preprocessHeronRgbaUint8,
 } from '../heron-codec.ts';
 import { fetchModelArrayBuffer } from '../model-cache.ts';
+import { configureSelfHostedOrtWasm } from '../ort-wasm.ts';
 import type { ExecutionBackend } from '../types.ts';
 import type { LayoutWorkerRequest, LayoutWorkerResponse } from '../worker-protocol.ts';
 
@@ -61,10 +62,14 @@ async function loadOrt(backend: ExecutionBackend, appBaseUrl: string): Promise<O
       ? ((await import('onnxruntime-web/webgpu')) as unknown as OrtModule)
       : ((await import('onnxruntime-web/wasm')) as unknown as OrtModule);
 
-  mod.env.wasm.wasmPaths = resolveAppAssetUrl('ort/', appBaseUrl);
-  mod.env.wasm.numThreads = self.crossOriginIsolated
-    ? Math.min(self.navigator.hardwareConcurrency || 4, 8)
-    : 1;
+  await configureSelfHostedOrtWasm(
+    mod.env.wasm,
+    'ort/',
+    backend === 'webgpu'
+      ? 'ort-wasm-simd-threaded.asyncify.wasm'
+      : 'ort-wasm-simd-threaded.wasm',
+    appBaseUrl,
+  );
   mod.env.logLevel = 'error';
 
   ortMod = mod;

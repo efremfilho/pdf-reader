@@ -10,7 +10,8 @@ import {
   RawImage,
   env,
 } from '@huggingface/transformers';
-import { MODEL_BASE_URL, VLM_MODEL, resolveAppAssetUrl } from '../config.ts';
+import { MODEL_BASE_URL, VLM_MODEL } from '../config.ts';
+import { configureSelfHostedOrtWasm } from '../ort-wasm.ts';
 import type { ExecutionBackend } from '../types.ts';
 import type { VlmWorkerRequest, VlmWorkerResponse } from '../worker-protocol.ts';
 
@@ -63,10 +64,12 @@ self.onmessage = async (event: MessageEvent<VlmWorkerRequest>) => {
       env.useBrowserCache = typeof caches !== 'undefined';
       env.remoteHost = `${modelBase}/`;
       if (env.backends.onnx.wasm) {
-        env.backends.onnx.wasm.wasmPaths = resolveAppAssetUrl('ort-tf/', req.appBaseUrl);
-        env.backends.onnx.wasm.numThreads = self.crossOriginIsolated
-          ? Math.min(self.navigator.hardwareConcurrency || 4, 8)
-          : 1;
+        await configureSelfHostedOrtWasm(
+          env.backends.onnx.wasm,
+          'ort-tf/',
+          'ort-wasm-simd-threaded.asyncify.wasm',
+          req.appBaseUrl,
+        );
       }
 
       const gpuCaps =

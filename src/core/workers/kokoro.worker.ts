@@ -12,8 +12,9 @@
  */
 
 import type * as OrtNamespace from 'onnxruntime-web';
-import { KOKORO_MODEL, MODEL_BASE_URL, resolveAppAssetUrl } from '../config.ts';
+import { KOKORO_MODEL, MODEL_BASE_URL } from '../config.ts';
 import { fetchModelArrayBuffer } from '../model-cache.ts';
+import { configureSelfHostedOrtWasm } from '../ort-wasm.ts';
 import { resolveKokoroVoiceSpec } from '../tts/kokoro-engine.ts';
 import { durationsToWordTimings, tokenizeEnglishForKokoro } from '../tts/kokoro-phonemize.ts';
 import type { WordTiming } from '../tts/types.ts';
@@ -66,10 +67,14 @@ async function loadOrt(backend: ExecutionBackend, appBaseUrl: string): Promise<O
       ? ((await import('onnxruntime-web/webgpu')) as unknown as OrtModule)
       : ((await import('onnxruntime-web/wasm')) as unknown as OrtModule);
 
-  mod.env.wasm.wasmPaths = resolveAppAssetUrl('ort/', appBaseUrl);
-  mod.env.wasm.numThreads = self.crossOriginIsolated
-    ? Math.min(self.navigator.hardwareConcurrency || 4, 8)
-    : 1;
+  await configureSelfHostedOrtWasm(
+    mod.env.wasm,
+    'ort/',
+    backend === 'webgpu'
+      ? 'ort-wasm-simd-threaded.asyncify.wasm'
+      : 'ort-wasm-simd-threaded.wasm',
+    appBaseUrl,
+  );
   mod.env.logLevel = 'error';
 
   ortMod = mod;
