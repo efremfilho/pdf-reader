@@ -60,6 +60,7 @@ self.onmessage = async (event: MessageEvent<VlmWorkerRequest>) => {
       const modelBase = (req.modelBaseUrl || MODEL_BASE_URL).replace(/\/+$/, '');
       env.allowLocalModels = false;
       env.allowRemoteModels = true;
+      env.useBrowserCache = typeof caches !== 'undefined';
       env.remoteHost = `${modelBase}/`;
       if (env.backends.onnx.wasm) {
         env.backends.onnx.wasm.wasmPaths = resolveAppAssetUrl('ort-tf/', req.appBaseUrl);

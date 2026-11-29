@@ -120,6 +120,7 @@ self.onmessage = async (event: MessageEvent<TtsWorkerRequest>) => {
 
       env.allowLocalModels = false;
       env.allowRemoteModels = true;
+      env.useBrowserCache = typeof caches !== 'undefined';
       env.remoteHost = `${activeModelBase}/`;
       if (env.backends.onnx.wasm) {
         env.backends.onnx.wasm.wasmPaths = resolveAppAssetUrl('ort-tf/', req.appBaseUrl);
