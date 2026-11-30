@@ -84,19 +84,19 @@ test('Stage 5: Kokoro-82M EN native word timestamps, offline cached playback, pt
   await page.keyboard.press('Space');
   await expect(page.getByTestId('player-play-pause')).toHaveText('▶');
 
-  // 4) Switch UI to pt-BR and dark theme inside Settings, press Escape to close Settings.
-  await page.getByTestId('toggle-settings').click();
+  // 4) Switch UI to pt-BR and dark theme inside Side Drawer, press Escape to close Drawer.
+  await page.getByTestId('menu-toggle').click();
   await expect(page.getByTestId('settings-panel')).toBeVisible();
-  const settingsSelects = page.getByTestId('settings-panel').locator('select');
-  await settingsSelects.nth(2).selectOption('dark');
-  await settingsSelects.nth(3).selectOption('pt-BR');
+  await page.getByTestId('theme-select').selectOption('dark');
+  await page.getByTestId('ui-lang-select').selectOption('pt-BR');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR');
   await page.keyboard.press('Escape');
-  await expect(page.getByTestId('settings-panel')).toBeHidden();
+  await expect(page.getByTestId('side-drawer')).toBeHidden();
 
   // 5) OFFLINE MODE TEST: Close document, turn browser 100% offline, reopen PDF, and synthesize
   //    a sentence completely offline from the cached Kokoro model!
+  await page.getByTestId('menu-toggle').click();
   await page.getByTestId('close-doc').click();
   await expect(page.getByTestId('empty-screen')).toBeVisible();
 
@@ -118,7 +118,8 @@ test('Stage 5: Kokoro-82M EN native word timestamps, offline cached playback, pt
     await context.setOffline(false);
   }
 
-  // Close document and assert zero 404s, zero external JS/WASM, zero console errors.
+  // Close document via side drawer and assert zero 404s, zero external JS/WASM, zero console errors.
+  await page.getByTestId('menu-toggle').click();
   await page.getByTestId('close-doc').click();
   await expect(page.getByTestId('empty-screen')).toBeVisible();
 

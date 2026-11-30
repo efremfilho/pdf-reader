@@ -99,6 +99,7 @@ test('Stage 4 visual summaries: Chrome Prompt API checks language support, passe
 
   // Verify downloaded Markdown includes "> **AI Summary:**" for both table and figure!
   const mdDownloadPromise = page.waitForEvent('download');
+  await page.getByTestId('menu-toggle').click();
   await page.getByTestId('download-md').click();
   const mdDownload = await mdDownloadPromise;
   const mdContent = fs.readFileSync((await mdDownload.path())!, 'utf8');
@@ -107,12 +108,13 @@ test('Stage 4 visual summaries: Chrome Prompt API checks language support, passe
 
   // 2) Close and open Portuguese PDF: Chrome Prompt API returns `unavailable` for `pt`,
   // so app falls through cleanly to caption-only and keeps VLM strictly opt-in (0 downloads!).
+  await page.getByTestId('menu-toggle').click();
   await page.getByTestId('close-doc').click();
   await page.getByTestId('file-input').setInputFiles(PT_1COL_PDF);
   await expect(page.getByTestId('reader-view')).toBeVisible({ timeout: 30_000 });
 
-  // Open Settings and verify opt-in button shows VLM download size (~716–788 MB) and caption-only status.
-  await page.getByTestId('toggle-settings').click();
+  // Open side drawer and verify opt-in button shows VLM download size (~716–788 MB) and caption-only status.
+  await page.getByTestId('menu-toggle').click();
   await expect(page.getByTestId('visual-summary-status')).toContainText(/Caption only|Só legenda/);
   await expect(page.getByTestId('toggle-vlm-opt-in')).toContainText('716–788 MB');
   expect(await page.locator('[data-testid^="ai-summary-"]').count()).toBe(0);

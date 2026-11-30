@@ -55,20 +55,21 @@ test('Stage 1 document pipeline (Heuristic + Heron WASM), Layout view, Scanned P
   expect(threeColText.indexOf('1. Column One')).toBeLessThan(threeColText.indexOf('2. Column Two'));
   expect(threeColText.indexOf('2. Column Two')).toBeLessThan(threeColText.indexOf('3. Column Three'));
 
-  // 2) Close and check scanned PDF detection
+  // 2) Close via side drawer and check scanned PDF detection
+  await page.getByTestId('menu-toggle').click();
   await page.getByTestId('close-doc').click();
   await expect(page.getByTestId('empty-screen')).toBeVisible();
   await page.getByTestId('sample-scanned').click();
   await expect(page.getByTestId('scanned-notice')).toBeVisible({ timeout: 20_000 });
 
-  // 3) Close and run full Heron AI (ONNX int8 on WASM) on 2-column 3-page English article
+  // 3) Close and run full Heron AI (ONNX int8 on WASM) + unified voice prewarm on 2-column 3-page English article
+  await page.getByTestId('menu-toggle').click();
   await page.getByTestId('close-doc').click();
   await page.getByTestId('empty-analyzer-select').selectOption('heron');
   await page.getByTestId('sample-en-2col').click();
 
-  await expect(page.getByTestId('reader-view')).toBeVisible({ timeout: 120_000 });
-  // Wait for all 3 pages to finish incremental processing.
-  await expect(page.getByTestId('doc-status')).toContainText('heron', { timeout: 120_000 });
+  await expect(page.getByTestId('reader-view')).toBeVisible({ timeout: 240_000 });
+  await expect(page.getByTestId('doc-status')).toContainText('heron', { timeout: 30_000 });
 
   const heronReaderText = await page.getByTestId('reader-view').innerText();
   expect(heronReaderText).not.toContain('Proceedings of Browser ML Systems');
@@ -98,12 +99,14 @@ test('Stage 1 document pipeline (Heuristic + Heron WASM), Layout view, Scanned P
   const cropCount = await page.locator('img.visual-crop').count();
   expect(cropCount).toBeGreaterThanOrEqual(2);
 
-  // Switch to Layout view and verify canvas + reading-order badges.
+  // Switch to Layout view via side drawer and verify canvas + reading-order badges.
+  await page.getByTestId('menu-toggle').click();
   await page.getByTestId('tab-layout').click();
   await expect(page.getByTestId('layout-view')).toBeVisible();
   await expect(page.getByTestId('layout-region-list')).toContainText('#1');
 
-  // Verify Copy Markdown works.
+  // Verify Copy Markdown works from side drawer.
+  await page.getByTestId('menu-toggle').click();
   await page.getByTestId('copy-markdown').click();
   await expect(page.getByTestId('copy-markdown')).toContainText(/Copied|Copiado/);
 

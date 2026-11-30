@@ -3,7 +3,8 @@ import { KOKORO_EN_VOICES, KOKORO_PT_VOICES } from '../../core/tts/kokoro-engine
 import { SUPERTONIC_VOICES } from '../../core/tts/supertonic-engine.ts';
 import type { SkipOptions, VisualReadMode } from '../../core/tts/types.ts';
 import type { PlayerSnapshot } from '../audio-controller.ts';
-import type { UiMessages } from '../i18n.ts';
+import type { AboutSectionId, UiMessages } from '../i18n.ts';
+import { InfoTooltip } from './InfoTooltip.tsx';
 
 const SPEED_PRESETS = [0.8, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0] as const;
 
@@ -24,6 +25,7 @@ interface PlayerBarProps {
   onSpeechLangChange: (lang: 'pt' | 'en') => void;
   onSkipOptionsChange: (next: SkipOptions) => void;
   onBackToReading: () => void;
+  onOpenAbout: (section: AboutSectionId) => void;
 }
 
 function formatClock(sec: number): string {
@@ -50,6 +52,7 @@ export function PlayerBar({
   onSpeechLangChange,
   onSkipOptionsChange,
   onBackToReading,
+  onOpenAbout,
 }: PlayerBarProps) {
   const [openPopover, setOpenPopover] = useState<'speed' | 'skip' | null>(null);
 
@@ -86,6 +89,22 @@ export function PlayerBar({
       <div className="player-card">
         {openPopover === 'speed' && (
           <div className="player-popover" data-testid="speed-popover" role="dialog" aria-label={messages.speedLabel}>
+            <div className="popover-header">
+              <span>
+                {messages.speedLabel}: {state.speed.toFixed(1)}×
+              </span>
+              <InfoTooltip
+                topic={messages.speedLabel}
+                text={messages.tooltipSpeed}
+                sectionId="about-playback"
+                messages={messages}
+                onOpenAbout={(sec) => {
+                  setOpenPopover(null);
+                  onOpenAbout(sec);
+                }}
+                testId="tooltip-player-speed"
+              />
+            </div>
             <div className="speed-presets">
               {SPEED_PRESETS.map((preset) => (
                 <button
@@ -100,13 +119,13 @@ export function PlayerBar({
               ))}
             </div>
             <label className="speed-slider-row">
-              <span>{messages.speedLabel}: {state.speed.toFixed(1)}×</span>
               <input
                 type="range"
                 min={0.5}
                 max={4.0}
                 step={0.1}
                 value={state.speed}
+                aria-label={messages.speedLabel}
                 data-testid="speed-slider"
                 onChange={(e) => onSpeedChange(Number(e.target.value))}
               />
@@ -116,6 +135,20 @@ export function PlayerBar({
 
         {openPopover === 'skip' && (
           <div className="player-popover" data-testid="skip-popover" role="dialog" aria-label={messages.skipContentLabel}>
+            <div className="popover-header">
+              <span>{messages.skipContentLabel}</span>
+              <InfoTooltip
+                topic={messages.skipContentLabel}
+                text={messages.tooltipSkip}
+                sectionId="about-playback"
+                messages={messages}
+                onOpenAbout={(sec) => {
+                  setOpenPopover(null);
+                  onOpenAbout(sec);
+                }}
+                testId="tooltip-player-skip"
+              />
+            </div>
             <div className="skip-grid">
               <label className="checkbox-inline">
                 <input
@@ -228,7 +261,10 @@ export function PlayerBar({
               data-testid="player-prev"
               onClick={onPrev}
             >
-              ⏮
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <rect x="2" y="3" width="2" height="10" rx="1" />
+                <path d="M13 3.4a.7.7 0 0 0-1.08-.58L5.3 7.42a.7.7 0 0 0 0 1.16l6.62 4.6A.7.7 0 0 0 13 12.6V3.4z" />
+              </svg>
             </button>
             <button
               type="button"
@@ -249,7 +285,10 @@ export function PlayerBar({
               data-testid="player-next"
               onClick={onNext}
             >
-              ⏭
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <rect x="12" y="3" width="2" height="10" rx="1" />
+                <path d="M3 3.4a.7.7 0 0 1 1.08-.58l6.62 4.6a.7.7 0 0 1 0 1.16l-6.62 4.6A.7.7 0 0 1 3 12.6V3.4z" />
+              </svg>
             </button>
             <span className="sentence-count" data-testid="sentence-counter">
               {state.totalSentences > 0
@@ -323,6 +362,18 @@ export function PlayerBar({
                 </>
               )}
             </select>
+
+            <InfoTooltip
+              topic={messages.voiceLabel}
+              text={messages.tooltipVoice}
+              sectionId="about-voices"
+              messages={messages}
+              onOpenAbout={(sec) => {
+                setOpenPopover(null);
+                onOpenAbout(sec);
+              }}
+              testId="tooltip-player-voice"
+            />
 
             <button
               type="button"

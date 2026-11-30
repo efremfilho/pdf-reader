@@ -17,13 +17,13 @@ import {
   clearDownloadedModelCaches,
   inspectDownloadedModelCacheBytes,
 } from '../core/model-cache.ts';
-import { buildReadingQueue } from '../core/tts/reading-queue.ts';
 import {
   KokoroTtsEngine,
   isKokoroEnVoice,
   isKokoroPtVoice,
 } from '../core/tts/kokoro-engine.ts';
 import { MultiTtsEngine } from '../core/tts/multi-engine.ts';
+import { buildReadingQueue } from '../core/tts/reading-queue.ts';
 import { SupertonicTtsEngine } from '../core/tts/supertonic-engine.ts';
 import { DEFAULT_SKIP_OPTIONS, type SkipOptions } from '../core/tts/types.ts';
 import type { Doc, ExecutionBackend, LayoutAnalyzer, LayoutAnalyzerMode } from '../core/types.ts';
@@ -36,10 +36,14 @@ import type { VisualSummarizerId } from '../core/visual/types.ts';
 import { VlmVisualSummarizer } from '../core/visual/vlm-summarizer.ts';
 import { SynchronizedAudioPlayer, type PlayerSnapshot } from './audio-controller.ts';
 import { ChromePromptVisualSummarizer } from './chrome-prompt-summarizer.ts';
+import { AboutView } from './components/AboutView.tsx';
+import { InfoTooltip } from './components/InfoTooltip.tsx';
 import { LayoutView } from './components/LayoutView.tsx';
 import { PlayerBar } from './components/PlayerBar.tsx';
 import { ReaderView } from './components/ReaderView.tsx';
-import { detectUiLang, getMessages, type UiLang } from './i18n.ts';
+import { SidebarDrawer } from './components/SidebarDrawer.tsx';
+import { UnifiedLoader } from './components/UnifiedLoader.tsx';
+import { detectUiLang, getMessages, type AboutSectionId, type UiLang } from './i18n.ts';
 import {
   createAudioExportWorkerClient,
   createHeronWorkerClient,
@@ -49,7 +53,8 @@ import {
   createVlmWorkerClient,
 } from './worker-clients.ts';
 
-type ActiveView = 'reader' | 'layout';
+type ActiveView = 'reader' | 'layout' | 'about';
+type VoicePrepState = 'idle' | 'pending' | 'running' | 'done' | 'skipped';
 
 const PREFS_KEY = 'pdf-reader:prefs';
 
@@ -127,13 +132,17 @@ export function App() {
 
   const [cacheBytes, setCacheBytes] = useState(0);
   const [view, setView] = useState<ActiveView>('reader');
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [previousView, setPreviousView] = useState<'reader' | 'layout'>('reader');
+  const [aboutSection, setAboutSection] = useState<AboutSectionId | null>(null);
+  const [aboutFocusNonce, setAboutFocusNonce] = useState(0);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [dragActive, setDragActive] = useState(false);
 
   const [source, setSource] = useState<DocumentSource | null>(null);
   const [doc, setDoc] = useState<Doc | null>(null);
-  const [isProcessing, setIsProcessing] = useState(false);
+  const [docScanComplete, setDocScanComplete] = useState(false);
+  const [voicePrepState, setVoicePrepState] = useState<VoicePrepState>('idle');
   const [statusMessage, setStatusMessage] = useState('');
   const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
   const [fallbackWarning, setFallbackWarning] = useState<string | null>(null);
@@ -167,8 +176,11 @@ export function App() {
   const summaryAttemptedRef = useRef<Set<string>>(new Set());
   const anchorBlockIndexRef = useRef<number>(0);
   const docRef = useRef<Doc | null>(null);
+  const activeSourceIdRef = useRef<string | null>(null);
+  const mainScrollRef = useRef<HTMLElement | null>(null);
 
   docRef.current = doc;
+  activeSourceIdRef.current = source?.id ?? null;
 
   const t = getMessages(uiLang);
 
@@ -178,16 +190,6 @@ export function App() {
     document.documentElement.lang = uiLang;
     savePrefs({ speed, voice, fontSizePx, theme, skipOptions });
   }, [fontSizePx, skipOptions, speed, theme, uiLang, voice]);
-
-  // Close settings panel with Escape for smooth keyboard navigation.
-  useEffect(() => {
-    if (!settingsOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSettingsOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settingsOpen]);
 
   const refreshCacheInfo = useCallback(async () => {
     try {
@@ -203,7 +205,7 @@ export function App() {
     const probeGpu = async () => {
       const nav = navigator as Navigator & {
         gpu?: {
-          requestAdapter(opts?: { powerPreference?: string }): Promise<{
+          requestAdapter(): Promise<{
             info?: {
               vendor?: string;
               architecture?: string;
@@ -257,6 +259,14 @@ export function App() {
     return buildReadingQueue(doc, skipOptions);
   }, [doc, skipOptions]);
 
+  const isDocumentReady = Boolean(
+    source &&
+      doc &&
+      docScanComplete &&
+      (voicePrepState === 'done' || voicePrepState === 'skipped'),
+  );
+  const isUnifiedLoading = Boolean(source && !errorMessage && !isDocumentReady);
+
   // Keep current reading block index updated for ahead-of-reading background summarization.
   useEffect(() => {
     if (!doc) {
@@ -272,8 +282,7 @@ export function App() {
     anchorBlockIndexRef.current = bIdx >= 0 ? bIdx : 0;
   }, [doc, playerState.currentIndex, readingQueue]);
 
-  // Stable trigger keyed by document source, language, and discovered visual keys
-  // so arriving pages with no new visuals never abort an active summarization pass.
+  // Stable trigger keyed by document source, language, and discovered visual keys.
   const visualSummaryTrigger = useMemo(() => {
     if (!doc || doc.isScanned) return '';
     const visualKeys = doc.blocks
@@ -283,8 +292,7 @@ export function App() {
     return `${source?.id ?? ''}:${doc.language}:${visualKeys}`;
   }, [doc, source?.id]);
 
-  // Run background visual summarization ahead of reading position whenever a document
-  // has unsummarized tables/figures and either Chrome Prompt API or opt-in VLM is available.
+  // Run background visual summarization ahead of reading position.
   useEffect(() => {
     const activeDoc = docRef.current;
     if (!visualSummaryTrigger || !activeDoc || activeDoc.isScanned || skipOptions.visualsMode !== 'summary') {
@@ -341,7 +349,6 @@ export function App() {
         },
         onBlockSummarized: (blockId, blockKey, summary) => {
           if (controller.signal.aborted) return;
-          // Store synchronously so incremental `onPageReady` rehydration never misses a summary.
           summaryCacheRef.current.set(blockKey, summary);
           setVlmProgressText(null);
           setVlmDownloadPercent(null);
@@ -400,7 +407,7 @@ export function App() {
     return nextPlayer;
   }, [autoScroll, backend, refreshCacheInfo, speed]);
 
-  // Synchronize reading queue, language, and voice into the player whenever they change.
+  // Synchronize language automatically from detected PDF language.
   useEffect(() => {
     if (!doc || doc.isScanned) return;
     if (!speechLangManualRef.current && doc.language !== speechLang) {
@@ -408,10 +415,7 @@ export function App() {
     }
   }, [doc, speechLang]);
 
-  // Match voice dialect automatically when switching languages or opening a PT-BR PDF:
-  // - Portuguese defaults to Kokoro `pf_dora` (genuine Brazilian Portuguese + timestamps)
-  //   unless the user explicitly chose a Supertonic voice for PT.
-  // - English switches away from `pt-BR` Kokoro voices to `kokoro:af_heart` (or `F1`).
+  // Match voice dialect automatically (Portuguese -> Kokoro pt-BR Dora; English -> EN voice).
   useEffect(() => {
     if (speechLang === 'pt') {
       if (isKokoroEnVoice(voice) || (!voiceManualRef.current && !isKokoroPtVoice(voice))) {
@@ -422,25 +426,49 @@ export function App() {
     }
   }, [speechLang, voice]);
 
-  // Unified loading: as soon as page 1 is ready in Heron mode (or when models are already cached),
-  // pre-warm the voice engine + first sentence in the background so Play starts immediately.
+  // If document scan finished as scanned or empty with no speakable text, skip voice prewarm immediately.
+  useEffect(() => {
+    if (!source || !doc || !docScanComplete) return;
+    if (voicePrepState === 'pending' && (doc.isScanned || readingQueue.length === 0)) {
+      setVoicePrepState('skipped');
+    }
+  }, [doc, docScanComplete, readingQueue.length, source, voicePrepState]);
+
+  // Unified loading Phase 2: as soon as page 1 reveals the document language & queue,
+  // warm the neural voice model + first audio clip in parallel with remaining pages.
   useEffect(() => {
     if (!source || !doc || doc.isScanned || readingQueue.length === 0) return;
+    if (voicePrepState !== 'pending') return;
     if (prewarmedSourceIdRef.current === source.id) return;
-    // Wait for language/voice auto-selection to align before prewarming so we don't warm the wrong engine!
+    // Wait for language/voice auto-selection to align so we warm the exact target engine.
     if (!speechLangManualRef.current && doc.language !== speechLang) return;
     if (speechLang === 'pt' && !voiceManualRef.current && !isKokoroPtVoice(voice)) return;
     if (speechLang === 'en' && isKokoroPtVoice(voice)) return;
 
-    const shouldPrewarm = analyzerMode === 'heron' || cacheBytes > 0;
-    if (!shouldPrewarm) return;
+    const capturedSourceId = source.id;
+    prewarmedSourceIdRef.current = capturedSourceId;
+    setVoicePrepState('running');
 
-    prewarmedSourceIdRef.current = source.id;
     const p = ensurePlayer();
     p.setQueue(readingQueue, speechLang, voice);
     p.setSpeed(speed);
-    void p.prewarm();
-  }, [analyzerMode, cacheBytes, doc, ensurePlayer, readingQueue, source, speechLang, speed, voice]);
+    void p.prewarm().finally(() => {
+      if (activeSourceIdRef.current === capturedSourceId) {
+        setVoicePrepState('done');
+        void refreshCacheInfo();
+      }
+    });
+  }, [
+    doc,
+    ensurePlayer,
+    readingQueue,
+    refreshCacheInfo,
+    source,
+    speechLang,
+    speed,
+    voice,
+    voicePrepState,
+  ]);
 
   useEffect(() => {
     if (!doc || doc.isScanned) return;
@@ -461,9 +489,8 @@ export function App() {
   }, [autoScroll]);
 
   // Pause auto-scroll immediately when the user scrolls manually via wheel or touch.
-  // (`scrollIntoView()` never fires `wheel` or `touchmove`, so no suppression timer is needed.)
   useEffect(() => {
-    if (!doc || view !== 'reader') return;
+    if (!isDocumentReady || !doc || view !== 'reader') return;
     const onManualScroll = () => {
       if (playerState.status === 'playing' || playerState.status === 'buffering') {
         setAutoScroll(false);
@@ -475,7 +502,7 @@ export function App() {
       window.removeEventListener('wheel', onManualScroll);
       window.removeEventListener('touchmove', onManualScroll);
     };
-  }, [doc, playerState.status, view]);
+  }, [doc, isDocumentReady, playerState.status, view]);
 
   const terminatePdfWorker = useCallback(() => {
     pdfClientRef.current?.terminate();
@@ -507,6 +534,25 @@ export function App() {
     };
   }, [disposePlayer, terminateHeronWorker, terminatePdfWorker]);
 
+  const handleOpenAbout = useCallback(
+    (section?: AboutSectionId) => {
+      if (view !== 'about') {
+        setPreviousView(view);
+      }
+      setAboutSection(section ?? 'about-overview');
+      setAboutFocusNonce((n) => n + 1);
+      setView('about');
+      if (!section && mainScrollRef.current) {
+        mainScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    },
+    [view],
+  );
+
+  const handleCloseAbout = useCallback(() => {
+    setView(previousView);
+  }, [previousView]);
+
   const handleSpeedChange = useCallback((nextSpeed: number) => {
     const clamped = Math.round(Math.max(0.5, Math.min(4.0, nextSpeed)) * 10) / 10;
     setSpeed(clamped);
@@ -515,52 +561,52 @@ export function App() {
   }, []);
 
   const handleTogglePlay = useCallback(() => {
-    if (!doc || doc.isScanned || readingQueue.length === 0) return;
+    if (!isDocumentReady || !doc || doc.isScanned || readingQueue.length === 0) return;
     const p = ensurePlayer();
     p.setQueue(readingQueue, speechLang, voice);
     p.setSpeed(speed);
     void p.togglePlayPause();
-  }, [doc, ensurePlayer, readingQueue, speechLang, speed, voice]);
+  }, [doc, ensurePlayer, isDocumentReady, readingQueue, speechLang, speed, voice]);
 
   const handleSelectSentence = useCallback(
     (sentenceId: string) => {
-      if (!doc || doc.isScanned || readingQueue.length === 0) return;
+      if (!isDocumentReady || !doc || doc.isScanned || readingQueue.length === 0) return;
       const p = ensurePlayer();
       p.setQueue(readingQueue, speechLang, voice);
       p.setSpeed(speed);
       void p.playSentenceById(sentenceId);
     },
-    [doc, ensurePlayer, readingQueue, speechLang, speed, voice],
+    [doc, ensurePlayer, isDocumentReady, readingQueue, speechLang, speed, voice],
   );
 
   const handleSeekIndex = useCallback(
     (index: number) => {
-      if (!doc || doc.isScanned || readingQueue.length === 0) return;
+      if (!isDocumentReady || !doc || doc.isScanned || readingQueue.length === 0) return;
       const p = ensurePlayer();
       p.setQueue(readingQueue, speechLang, voice);
       p.setSpeed(speed);
       void p.playFromIndex(index);
     },
-    [doc, ensurePlayer, readingQueue, speechLang, speed, voice],
+    [doc, ensurePlayer, isDocumentReady, readingQueue, speechLang, speed, voice],
   );
 
   const handlePrevSentence = useCallback(() => {
-    if (!doc || doc.isScanned || readingQueue.length === 0) return;
+    if (!isDocumentReady || !doc || doc.isScanned || readingQueue.length === 0) return;
     const p = ensurePlayer();
     p.setQueue(readingQueue, speechLang, voice);
     void p.prevSentence();
-  }, [doc, ensurePlayer, readingQueue, speechLang, voice]);
+  }, [doc, ensurePlayer, isDocumentReady, readingQueue, speechLang, voice]);
 
   const handleNextSentence = useCallback(() => {
-    if (!doc || doc.isScanned || readingQueue.length === 0) return;
+    if (!isDocumentReady || !doc || doc.isScanned || readingQueue.length === 0) return;
     const p = ensurePlayer();
     p.setQueue(readingQueue, speechLang, voice);
     void p.nextSentence();
-  }, [doc, ensurePlayer, readingQueue, speechLang, voice]);
+  }, [doc, ensurePlayer, isDocumentReady, readingQueue, speechLang, voice]);
 
-  // Global keyboard shortcuts: Space (play/pause), Left/Right (sentence), [ / ] (speed).
+  // Global keyboard shortcuts (active only when document is fully ready & reading).
   useEffect(() => {
-    if (!doc || doc.isScanned) return;
+    if (!isDocumentReady || !doc || doc.isScanned || view === 'about') return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -593,7 +639,16 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [doc, handleNextSentence, handlePrevSentence, handleSpeedChange, handleTogglePlay, speed]);
+  }, [
+    doc,
+    handleNextSentence,
+    handlePrevSentence,
+    handleSpeedChange,
+    handleTogglePlay,
+    isDocumentReady,
+    speed,
+    view,
+  ]);
 
   const openDocument = useCallback(
     async (
@@ -617,19 +672,22 @@ export function App() {
       const controller = new AbortController();
       abortRef.current = controller;
 
+      const shouldPrewarmVoice = requestedAnalyzer === 'heron' || cacheBytes > 0;
+
+      setDrawerOpen(false);
       setSource(nextSource);
       setDoc(null);
       setView('reader');
+      setPreviousView('reader');
       setAutoScroll(true);
       setErrorMessage(null);
       setFallbackWarning(null);
       setDownloadPercent(null);
-      setIsProcessing(true);
+      setDocScanComplete(false);
+      setVoicePrepState(shouldPrewarmVoice ? 'pending' : 'skipped');
       setStatusMessage('');
       setPlayerState({ ...INITIAL_PLAYER_STATE, speed });
 
-      // Reuse warm pdf.worker across documents (document state is cleared via `pdf:close`)
-      // so opening PDFs while offline never needs to re-fetch `pdf.worker.min.mjs`.
       const pdfClient = pdfClientRef.current ?? createPdfWorkerClient();
       pdfClientRef.current = pdfClient;
 
@@ -712,15 +770,19 @@ export function App() {
           },
           { renderScale: 2.0, includePagePng: true, signal: controller.signal },
         );
+
+        if (!controller.signal.aborted) {
+          setDocScanComplete(true);
+        }
       } catch (err) {
         if ((err as Error)?.name !== 'AbortError' && !controller.signal.aborted) {
           setErrorMessage(err instanceof Error ? err.message : String(err));
+          setVoicePrepState('skipped');
           terminatePdfWorker();
         }
       } finally {
         if (abortRef.current === controller) {
           abortRef.current = null;
-          setIsProcessing(false);
           setDownloadPercent(null);
           setStatusMessage('');
           void pdfClientRef.current?.close();
@@ -730,6 +792,7 @@ export function App() {
     [
       analyzerMode,
       backend,
+      cacheBytes,
       refreshCacheInfo,
       speed,
       t.heronFallbackNotice,
@@ -756,9 +819,12 @@ export function App() {
     summaryCacheRef.current.clear();
     summaryAttemptedRef.current.clear();
     speechLangManualRef.current = false;
+    voiceManualRef.current = false;
+    prewarmedSourceIdRef.current = null;
     setSource(null);
     setDoc(null);
-    setIsProcessing(false);
+    setDocScanComplete(false);
+    setVoicePrepState('idle');
     setStatusMessage('');
     setDownloadPercent(null);
     setFallbackWarning(null);
@@ -767,7 +833,9 @@ export function App() {
     setExportNotice(null);
     setVlmProgressText(null);
     setVlmDownloadPercent(null);
-    setSettingsOpen(false);
+    setDrawerOpen(false);
+    setView('reader');
+    setPreviousView('reader');
     setCopied(false);
     setAutoScroll(true);
     setPlayerState({ ...INITIAL_PLAYER_STATE, speed });
@@ -837,7 +905,7 @@ export function App() {
   }, []);
 
   const handleDownloadAudio = useCallback(async () => {
-    if (!doc || !source || doc.isScanned || readingQueue.length === 0) return;
+    if (!isDocumentReady || !doc || !source || doc.isScanned || readingQueue.length === 0) return;
     if (exportAbortRef.current) return;
 
     const controller = new AbortController();
@@ -891,6 +959,7 @@ export function App() {
   }, [
     doc,
     ensurePlayer,
+    isDocumentReady,
     readingQueue,
     refreshCacheInfo,
     source,
@@ -931,136 +1000,117 @@ export function App() {
     [analyzerMode, disposePlayer, openDocument, source],
   );
 
-  const showPlayer = Boolean(doc && !doc.isScanned);
-  const isVoiceModelBusy =
-    playerState.status === 'preparing' || playerState.status === 'loading-model';
-  const showUnifiedLoading = !exportProgress && (isProcessing || isVoiceModelBusy);
+  // Unified loader progress calculation (combining page scan + neural voice into 0..100%).
+  const unifiedOverallPercent = useMemo<number | null>(() => {
+    if (!isUnifiedLoading) return null;
+    const voiceExpected = voicePrepState !== 'skipped';
 
-  const pagePercent =
-    isProcessing && doc && doc.pageCount > 0 && doc.processedPages > 0
-      ? Math.min(100, Math.round((doc.processedPages / doc.pageCount) * 100))
-      : null;
-
-  const unifiedLoadingText = (() => {
-    const docText = isProcessing
-      ? statusMessage || t.processingPages(doc?.processedPages ?? 0, doc?.pageCount ?? 1)
-      : null;
-    const voiceText = isVoiceModelBusy
-      ? playerState.modelProgressText ||
-        (playerState.status === 'loading-model' ? t.loadingVoice : t.preparingAudio)
-      : null;
-    if (docText && voiceText) return `${docText} · ${voiceText}`;
-    return docText || voiceText || '';
-  })();
-
-  const unifiedLoadingPercent: number | null = (() => {
-    if (isProcessing && downloadPercent !== null && downloadPercent > 0) return downloadPercent;
-    if (isVoiceModelBusy && playerState.modelDownloadPercent !== null && playerState.modelDownloadPercent > 0) {
-      return playerState.modelDownloadPercent;
+    let scanFrac = 0;
+    if (docScanComplete) {
+      scanFrac = 1;
+    } else if (doc && doc.pageCount > 0 && doc.processedPages > 0) {
+      scanFrac = doc.processedPages / doc.pageCount;
+    } else if (downloadPercent !== null && downloadPercent > 0) {
+      scanFrac = (downloadPercent / 100) * 0.45;
     }
-    if (pagePercent !== null && pagePercent > 0) return pagePercent;
-    return null;
-  })();
+
+    if (!voiceExpected) {
+      const pct = Math.round(scanFrac * 100);
+      return pct > 0 ? Math.min(99, pct) : null;
+    }
+
+    let voiceFrac = 0;
+    if (voicePrepState === 'done') {
+      voiceFrac = 1;
+    } else if (voicePrepState === 'running') {
+      if (playerState.modelDownloadPercent !== null && playerState.modelDownloadPercent > 0) {
+        voiceFrac = (playerState.modelDownloadPercent / 100) * 0.85;
+      } else if (playerRef.current?.getEngine().isLoaded?.(voice)) {
+        voiceFrac = 0.9;
+      } else {
+        voiceFrac = 0.05;
+      }
+    }
+
+    const combined = Math.round(scanFrac * 50 + voiceFrac * 50);
+    return combined > 0 ? Math.min(99, combined) : null;
+  }, [
+    doc,
+    docScanComplete,
+    downloadPercent,
+    isUnifiedLoading,
+    playerState.modelDownloadPercent,
+    voice,
+    voicePrepState,
+  ]);
+
+  const scanDetailText =
+    statusMessage ||
+    (doc && doc.pageCount > 0
+      ? t.processingPages(doc.processedPages, doc.pageCount)
+      : t.noRegionsYet);
+
+  const voiceDetailText =
+    voicePrepState === 'pending'
+      ? t.loaderStepPending
+      : playerState.modelProgressText || t.preparingAudio;
+
+  // Post-ready secondary loading banner (only when switching to an uncached voice mid-reading).
+  const showRuntimeVoiceBanner =
+    isDocumentReady &&
+    !exportProgress &&
+    view !== 'about' &&
+    playerState.status === 'loading-model';
 
   const exportBarPercent: number | null =
     exportProgress && !(exportProgress.phase === 'loading-model' && exportProgress.percent <= 0)
       ? exportProgress.percent
       : null;
 
+  const showPlayer = Boolean(isDocumentReady && doc && !doc.isScanned && view !== 'about');
+
   return (
     <div className="shell">
-      <div className="sticky-chrome">
       <header className="topbar">
         <div className="topbar-left">
-          <strong className="brand-title">{source ? source.name : t.appTitle}</strong>
-          {doc && (
-            <span className="status-chip" data-testid="doc-status">
-              {doc.processedPages < doc.pageCount
-                ? t.processingPages(doc.processedPages, doc.pageCount)
-                : t.readyPages(doc.pageCount, doc.language, doc.analyzerUsed)}
-            </span>
-          )}
-        </div>
-
-        <div className="topbar-actions">
-          {source && (
-            <>
-              <div className="segmented" role="tablist" aria-label={t.viewModeAria}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={view === 'reader'}
-                  className={view === 'reader' ? 'seg-active' : ''}
-                  data-testid="tab-reader"
-                  onClick={() => setView('reader')}
-                >
-                  {t.viewReader}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={view === 'layout'}
-                  className={view === 'layout' ? 'seg-active' : ''}
-                  data-testid="tab-layout"
-                  onClick={() => setView('layout')}
-                >
-                  {t.viewLayout}
-                </button>
-              </div>
-
-              <button
-                type="button"
-                className="btn-secondary"
-                data-testid="copy-markdown"
-                disabled={!doc || doc.isScanned}
-                onClick={() => void handleCopyMarkdown()}
-              >
-                {copied ? t.copiedMarkdown : t.copyMarkdown}
-              </button>
-
-              <button
-                type="button"
-                className="btn-secondary"
-                data-testid="download-md"
-                disabled={!doc || doc.isScanned}
-                onClick={handleDownloadMarkdown}
-              >
-                {t.downloadMarkdown}
-              </button>
-
-              <button
-                type="button"
-                className="btn-secondary"
-                data-testid="download-audio"
-                disabled={!doc || doc.isScanned || readingQueue.length === 0 || Boolean(exportProgress)}
-                onClick={() => void handleDownloadAudio()}
-              >
-                {t.downloadAudio}
-              </button>
-            </>
-          )}
-
           <button
             type="button"
-            className="btn-ghost"
-            aria-expanded={settingsOpen}
-            data-testid="toggle-settings"
-            onClick={() => setSettingsOpen((o) => !o)}
+            className="btn-ghost hamburger-btn"
+            aria-label={t.openMenuAria}
+            aria-expanded={drawerOpen}
+            data-testid="menu-toggle"
+            onClick={() => setDrawerOpen((o) => !o)}
           >
-            {t.settings}
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path
+                d="M3 5.5h14M3 10h14M3 14.5h14"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+              />
+            </svg>
           </button>
 
-          {source && (
+          <strong className="brand-title" title={source ? source.name : t.appTitle}>
+            {source ? source.name : t.appTitle}
+          </strong>
+        </div>
+
+        <div className="topbar-right">
+          {view === 'about' ? (
             <button
               type="button"
-              className="btn-ghost"
-              aria-label={t.closeDocAria}
-              data-testid="close-doc"
-              onClick={handleCloseDocument}
+              className="btn-secondary compact-btn"
+              data-testid="topbar-about-back"
+              onClick={handleCloseAbout}
             >
-              {t.closeDoc}
+              ← {source ? t.aboutBackToReader : t.aboutBack}
             </button>
-          )}
+          ) : isDocumentReady && doc ? (
+            <span className="status-chip" data-testid="doc-status">
+              {t.readyPages(doc.pageCount, doc.language, doc.analyzerUsed)}
+            </span>
+          ) : null}
         </div>
       </header>
 
@@ -1109,19 +1159,22 @@ export function App() {
         </div>
       )}
 
-      {showUnifiedLoading && (
+      {showRuntimeVoiceBanner && (
         <div className="sticky-banner-wrap" data-testid="progress-banner" role="status">
           <div className="sticky-banner-inner">
-            <span>{unifiedLoadingText}</span>
+            <span>{playerState.modelProgressText || t.loadingVoice}</span>
             <div
               className="progress-track"
               role="progressbar"
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={unifiedLoadingPercent ?? undefined}
+              aria-valuenow={playerState.modelDownloadPercent ?? undefined}
             >
-              {unifiedLoadingPercent !== null ? (
-                <div className="progress-fill" style={{ width: `${unifiedLoadingPercent}%` }} />
+              {playerState.modelDownloadPercent !== null && playerState.modelDownloadPercent > 0 ? (
+                <div
+                  className="progress-fill"
+                  style={{ width: `${playerState.modelDownloadPercent}%` }}
+                />
               ) : (
                 <div className="progress-fill-indeterminate" />
               )}
@@ -1129,275 +1182,275 @@ export function App() {
           </div>
         </div>
       )}
-      </div>
 
-      {settingsOpen && (
-        <aside className="settings-panel" data-testid="settings-panel" aria-label={t.settings}>
-          <div className="settings-grid">
-            <label>
-              <span>{t.analyzerLabel}</span>
-              <select
-                data-testid="analyzer-select"
-                value={analyzerMode}
-                onChange={(e) => handleAnalyzerChange(e.target.value as LayoutAnalyzerMode)}
-              >
-                <option value="heron">{t.analyzerHeron}</option>
-                <option value="heuristic">{t.analyzerHeuristic}</option>
-              </select>
-            </label>
+      <SidebarDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        hasDocument={Boolean(source)}
+        isDocumentReady={isDocumentReady}
+        isScannedDoc={Boolean(doc?.isScanned)}
+        isExportingAudio={Boolean(exportProgress)}
+        hasReadingQueue={readingQueue.length > 0}
+        view={view}
+        copied={copied}
+        analyzerMode={analyzerMode}
+        backend={backend}
+        fontSizePx={fontSizePx}
+        theme={theme}
+        uiLang={uiLang}
+        activeSummarizerId={activeSummarizerId}
+        vlmOptIn={vlmOptIn}
+        cacheLabel={formatMb(cacheBytes)}
+        messages={t}
+        onSelectView={(nextView) => {
+          setView(nextView);
+          setPreviousView(nextView);
+        }}
+        onOpenAbout={handleOpenAbout}
+        onCopyMarkdown={() => void handleCopyMarkdown()}
+        onDownloadMarkdown={handleDownloadMarkdown}
+        onDownloadAudio={() => void handleDownloadAudio()}
+        onCloseDocument={handleCloseDocument}
+        onAnalyzerChange={handleAnalyzerChange}
+        onBackendChange={handleBackendChange}
+        onFontSizeChange={setFontSizePx}
+        onThemeChange={setTheme}
+        onUiLangChange={setUiLang}
+        onToggleVlmOptIn={() => {
+          const next = !vlmOptIn;
+          summaryAttemptedRef.current.clear();
+          setVlmOptIn(next);
+          if (!next) {
+            vlmSummarizerRef.current?.setEnabled(false);
+            setActiveSummarizerId('caption-only');
+          }
+        }}
+        onClearModels={() => void handleClearModels()}
+      />
 
-            <label>
-              <span>{t.backendLabel}</span>
-              <select
-                data-testid="backend-select"
-                value={backend}
-                onChange={(e) => handleBackendChange(e.target.value as ExecutionBackend)}
-              >
-                <option value="webgpu">WebGPU</option>
-                <option value="wasm">WASM</option>
-              </select>
-            </label>
-
-            <label>
-              <span>
-                {t.fontSizeLabel} ({fontSizePx}px)
-              </span>
-              <input
-                type="range"
-                min={14}
-                max={24}
-                step={1}
-                value={fontSizePx}
-                onChange={(e) => setFontSizePx(Number(e.target.value))}
-              />
-            </label>
-
-            <label>
-              <span>{t.themeLabel}</span>
-              <select value={theme} onChange={(e) => setTheme(e.target.value as 'light' | 'dark')}>
-                <option value="light">{t.themeLight}</option>
-                <option value="dark">{t.themeDark}</option>
-              </select>
-            </label>
-
-            <label>
-              <span>{t.languageLabel}</span>
-              <select value={uiLang} onChange={(e) => setUiLang(e.target.value as UiLang)}>
-                <option value="en">English</option>
-                <option value="pt-BR">Português (BR)</option>
-              </select>
-            </label>
-
-            <div className="settings-cache">
-              <span className="muted-small" data-testid="visual-summary-status">
-                {activeSummarizerId === 'chrome-prompt-api'
-                  ? t.visualSummaryChrome
-                  : activeSummarizerId === 'vlm-qwen35' || vlmOptIn
-                    ? t.visualSummaryVlm
-                    : t.visualSummaryCaptionOnly}
-              </span>
-              {activeSummarizerId !== 'chrome-prompt-api' && (
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  data-testid="toggle-vlm-opt-in"
-                  onClick={() => {
-                    const next = !vlmOptIn;
-                    summaryAttemptedRef.current.clear();
-                    setVlmOptIn(next);
-                    if (!next) {
-                      vlmSummarizerRef.current?.setEnabled(false);
-                      setActiveSummarizerId('caption-only');
-                    }
-                  }}
-                >
-                  {vlmOptIn ? t.disableVlmButton : t.enableVlmButton}
-                </button>
-              )}
-              <span className="muted-small" data-testid="cache-size">
-                {t.cachedLabel}: {formatMb(cacheBytes)}
-              </span>
-              <button
-                type="button"
-                className="btn-secondary"
-                disabled={isProcessing}
-                onClick={() => void handleClearModels()}
-              >
-                {t.clearModels}
-              </button>
+      <main ref={mainScrollRef} className="main-scroll">
+        <div className={`main ${isUnifiedLoading && view !== 'about' ? 'main-centered' : ''}`}>
+          {fallbackWarning && view !== 'about' && !isUnifiedLoading && (
+            <div className="banner banner-warn" role="status">
+              {fallbackWarning}
             </div>
-          </div>
-          <p className="muted-small shortcuts-hint">{t.shortcutsHint}</p>
-        </aside>
-      )}
+          )}
 
-      <main className={`main ${showPlayer ? 'main-with-player' : ''}`}>
-        {fallbackWarning && (
-          <div className="banner banner-warn" role="status">
-            {fallbackWarning}
-          </div>
-        )}
-
-        {errorMessage && (
-          <div className="banner banner-error" data-testid="error-msg" role="alert">
-            {errorMessage}
-          </div>
-        )}
-
-        {exportNotice && !exportProgress && (
-          <div className="banner banner-ok" data-testid="audio-export-notice" role="status">
-            {exportNotice}
-          </div>
-        )}
-
-        {vlmProgressText && (
-          <div className="banner banner-info" data-testid="vlm-progress-banner" role="status">
-            <span>{vlmProgressText}</span>
-            <div
-              className="progress-track"
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={vlmDownloadPercent ?? undefined}
-            >
-              {vlmDownloadPercent !== null && vlmDownloadPercent > 0 ? (
-                <div className="progress-fill" style={{ width: `${vlmDownloadPercent}%` }} />
-              ) : (
-                <div className="progress-fill-indeterminate" />
-              )}
+          {errorMessage && view !== 'about' && (
+            <div className="banner banner-error" data-testid="error-msg" role="alert">
+              {errorMessage}
             </div>
-          </div>
-        )}
+          )}
 
-        {!source ? (
-          <div className="empty-screen" data-testid="empty-screen">
-            <div
-              className={`dropzone card ${dragActive ? 'dropzone-active' : ''}`}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragActive(true);
-              }}
-              onDragLeave={() => setDragActive(false)}
-              onDrop={handleDrop}
-            >
-              <h1 className="empty-title">{t.dropTitle}</h1>
-              <p className="muted-small">{t.dropSubtitle}</p>
-              <div className="action-row centered">
-                <label
-                  className="btn-primary file-label"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      const input = e.currentTarget.querySelector<HTMLInputElement>('input[type="file"]');
-                      input?.click();
-                    }
-                  }}
-                >
-                  {t.choosePdf}
-                  <input
-                    type="file"
-                    accept="application/pdf,.pdf"
-                    hidden
-                    data-testid="file-input"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) void openDocument(new FileDocumentSource(file));
-                    }}
-                  />
-                </label>
+          {exportNotice && !exportProgress && view !== 'about' && (
+            <div className="banner banner-ok" data-testid="audio-export-notice" role="status">
+              {exportNotice}
+            </div>
+          )}
+
+          {vlmProgressText && view !== 'about' && !isUnifiedLoading && (
+            <div className="banner banner-info" data-testid="vlm-progress-banner" role="status">
+              <span>{vlmProgressText}</span>
+              <div
+                className="progress-track"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={vlmDownloadPercent ?? undefined}
+              >
+                {vlmDownloadPercent !== null && vlmDownloadPercent > 0 ? (
+                  <div className="progress-fill" style={{ width: `${vlmDownloadPercent}%` }} />
+                ) : (
+                  <div className="progress-fill-indeterminate" />
+                )}
               </div>
-              <p className="privacy-line">
-                <strong>{t.privacyHeadline}</strong> {t.privacyDetail}
-              </p>
+            </div>
+          )}
 
-              <div className="sample-row">
-                <span className="muted-small">{t.trySample}</span>
+          {view === 'about' ? (
+            <AboutView
+              messages={t}
+              hasOpenDocument={Boolean(source)}
+              focusSection={aboutSection}
+              focusNonce={aboutFocusNonce}
+              onBack={handleCloseAbout}
+            />
+          ) : !source ? (
+            <div className="empty-screen" data-testid="empty-screen">
+              <div
+                className={`dropzone card ${dragActive ? 'dropzone-active' : ''}`}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragActive(true);
+                }}
+                onDragLeave={() => setDragActive(false)}
+                onDrop={handleDrop}
+              >
+                <h1 className="empty-title">{t.dropTitle}</h1>
+                <p className="muted-small">{t.dropSubtitle}</p>
                 <div className="action-row centered">
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    data-testid="sample-en-2col"
-                    onClick={() => void handleLoadFixture(en2ColFixtureUrl, 'synthetic-en-2col.pdf')}
+                  <label
+                    className="btn-primary file-label"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        const input = e.currentTarget.querySelector<HTMLInputElement>('input[type="file"]');
+                        input?.click();
+                      }
+                    }}
                   >
-                    EN 2-col
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    data-testid="sample-pt-2col"
-                    onClick={() => void handleLoadFixture(pt2ColFixtureUrl, 'synthetic-pt-2col.pdf')}
-                  >
-                    PT 2-col
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    data-testid="sample-en-3col"
-                    onClick={() => void handleLoadFixture(en3ColFixtureUrl, 'synthetic-en-3col.pdf')}
-                  >
-                    EN 3-col
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    data-testid="sample-scanned"
-                    onClick={() => void handleLoadFixture(scannedFixtureUrl, 'synthetic-scanned.pdf')}
-                  >
-                    {t.sampleScanned}
-                  </button>
+                    {t.choosePdf}
+                    <input
+                      type="file"
+                      accept="application/pdf,.pdf"
+                      hidden
+                      data-testid="file-input"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) void openDocument(new FileDocumentSource(file));
+                      }}
+                    />
+                  </label>
+                </div>
+                <p className="privacy-line">
+                  <strong>{t.privacyHeadline}</strong> {t.privacyDetail}{' '}
+                  <InfoTooltip
+                    topic={t.privacyHeadline}
+                    text={t.tooltipCache}
+                    sectionId="about-privacy"
+                    messages={t}
+                    onOpenAbout={handleOpenAbout}
+                    testId="tooltip-empty-privacy"
+                  />
+                </p>
+
+                <div className="sample-row">
+                  <span className="muted-small">{t.trySample}</span>
+                  <div className="action-row centered">
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      data-testid="sample-en-2col"
+                      onClick={() => void handleLoadFixture(en2ColFixtureUrl, 'synthetic-en-2col.pdf')}
+                    >
+                      EN 2-col
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      data-testid="sample-pt-2col"
+                      onClick={() => void handleLoadFixture(pt2ColFixtureUrl, 'synthetic-pt-2col.pdf')}
+                    >
+                      PT 2-col
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      data-testid="sample-en-3col"
+                      onClick={() => void handleLoadFixture(en3ColFixtureUrl, 'synthetic-en-3col.pdf')}
+                    >
+                      EN 3-col
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      data-testid="sample-scanned"
+                      onClick={() => void handleLoadFixture(scannedFixtureUrl, 'synthetic-scanned.pdf')}
+                    >
+                      {t.sampleScanned}
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <section className="card models-card">
-              <h2>{t.modelsTitle}</h2>
-              <p className="muted-small">{t.modelsInfo}</p>
-              <div className="meta-row">
-                <span
-                  className={`pill ${webgpuSupported ? 'pill-ok' : 'pill-warn'}`}
-                  data-testid="webgpu-status"
-                >
-                  {webgpuSupported
-                    ? `${t.webgpuReady}${webgpuInfo ? ` (${webgpuInfo})` : ''}`
-                    : t.wasmFallback}
-                </span>
-                <label className="inline-control">
-                  {t.analyzerLabel}:{' '}
-                  <select
-                    data-testid="empty-analyzer-select"
-                    value={analyzerMode}
-                    onChange={(e) => setAnalyzerMode(e.target.value as LayoutAnalyzerMode)}
+              <section className="card models-card">
+                <div className="card-heading-row">
+                  <h2>{t.modelsTitle}</h2>
+                  <InfoTooltip
+                    topic={t.modelsTitle}
+                    text={t.tooltipCache}
+                    sectionId="about-privacy"
+                    messages={t}
+                    onOpenAbout={handleOpenAbout}
+                    testId="tooltip-empty-models"
+                  />
+                </div>
+                <p className="muted-small">{t.modelsInfo}</p>
+                <div className="meta-row">
+                  <span
+                    className={`pill ${webgpuSupported ? 'pill-ok' : 'pill-warn'}`}
+                    data-testid="webgpu-status"
                   >
-                    <option value="heron">{t.analyzerHeron}</option>
-                    <option value="heuristic">{t.analyzerHeuristic}</option>
-                  </select>
-                </label>
-                <span className="muted-small" data-testid="empty-cache-size">
-                  {t.cachedLabel}: {formatMb(cacheBytes)}
-                </span>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => void handleClearModels()}
-                >
-                  {t.clearModels}
-                </button>
-              </div>
-            </section>
-          </div>
-        ) : doc ? (
-          view === 'reader' ? (
-            <ReaderView
-              doc={doc}
-              fontSizePx={fontSizePx}
+                    {webgpuSupported
+                      ? `${t.webgpuReady}${webgpuInfo ? ` (${webgpuInfo})` : ''}`
+                      : t.wasmFallback}
+                  </span>
+                  <InfoTooltip
+                    topic={t.backendLabel}
+                    text={t.tooltipBackend}
+                    sectionId="about-performance"
+                    messages={t}
+                    onOpenAbout={handleOpenAbout}
+                    testId="tooltip-empty-backend"
+                  />
+                  <label className="inline-control">
+                    {t.analyzerLabel}:{' '}
+                    <select
+                      data-testid="empty-analyzer-select"
+                      value={analyzerMode}
+                      onChange={(e) => setAnalyzerMode(e.target.value as LayoutAnalyzerMode)}
+                    >
+                      <option value="heron">{t.analyzerHeron}</option>
+                      <option value="heuristic">{t.analyzerHeuristic}</option>
+                    </select>
+                  </label>
+                  <InfoTooltip
+                    topic={t.analyzerLabel}
+                    text={t.tooltipLayout}
+                    sectionId="about-layout"
+                    messages={t}
+                    onOpenAbout={handleOpenAbout}
+                    testId="tooltip-empty-analyzer"
+                  />
+                  <span className="muted-small" data-testid="empty-cache-size">
+                    {t.cachedLabel}: {formatMb(cacheBytes)}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => void handleClearModels()}
+                  >
+                    {t.clearModels}
+                  </button>
+                </div>
+              </section>
+            </div>
+          ) : isUnifiedLoading ? (
+            <UnifiedLoader
+              documentName={source.name}
+              scanDone={docScanComplete}
+              scanDetail={scanDetailText}
+              voiceDone={voicePrepState === 'done'}
+              voiceSkipped={voicePrepState === 'skipped'}
+              voiceDetail={voiceDetailText}
+              overallPercent={unifiedOverallPercent}
               messages={t}
-              onSelectSentence={handleSelectSentence}
+              onCancel={handleCloseDocument}
             />
-          ) : (
-            <LayoutView pages={doc.pagesDebug} totalPageCount={doc.pageCount} messages={t} />
-          )
-        ) : null}
+          ) : doc ? (
+            view === 'reader' ? (
+              <ReaderView
+                doc={doc}
+                fontSizePx={fontSizePx}
+                messages={t}
+                onSelectSentence={handleSelectSentence}
+              />
+            ) : (
+              <LayoutView pages={doc.pagesDebug} totalPageCount={doc.pageCount} messages={t} />
+            )
+          ) : null}
+        </div>
       </main>
 
       {showPlayer && (
@@ -1413,7 +1466,7 @@ export function App() {
               playerState.status === 'buffering' ||
               playerState.status === 'paused')
           }
-          suppressBusyStatus={Boolean(exportProgress || showUnifiedLoading)}
+          suppressBusyStatus={Boolean(exportProgress || showRuntimeVoiceBanner)}
           messages={t}
           onTogglePlay={handleTogglePlay}
           onPrev={handlePrevSentence}
@@ -1433,6 +1486,7 @@ export function App() {
             setAutoScroll(true);
             playerRef.current?.scrollToCurrentSentence();
           }}
+          onOpenAbout={handleOpenAbout}
         />
       )}
     </div>

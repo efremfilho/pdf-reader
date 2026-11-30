@@ -112,7 +112,8 @@ test('Stage 2 WASM reading smoke test: play audio, sentence & word Custom Highli
   await page.keyboard.press('Space');
   await expect(page.getByTestId('player-play-pause')).toHaveText('▶');
 
-  // Close document and assert ZERO document data or audio blobs remain in storage.
+  // Close document via side drawer and assert ZERO document data or audio blobs remain in storage.
+  await page.getByTestId('menu-toggle').click();
   await page.getByTestId('close-doc').click();
   await expect(page.getByTestId('empty-screen')).toBeVisible();
 

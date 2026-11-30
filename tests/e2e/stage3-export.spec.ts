@@ -58,8 +58,9 @@ test('Stage 3 export: download .md and streaming mono MP3 via self-hosted Mediab
   await page.getByTestId('file-input').setInputFiles(EN_1COL_PDF);
   await expect(page.getByTestId('reader-view')).toBeVisible({ timeout: 30_000 });
 
-  // 1) Download .md and verify contents
+  // 1) Download .md from side drawer and verify contents
   const mdDownloadPromise = page.waitForEvent('download');
+  await page.getByTestId('menu-toggle').click();
   await page.getByTestId('download-md').click();
   const mdDownload = await mdDownloadPromise;
   expect(mdDownload.suggestedFilename()).toBe('synthetic-en-1col.md');
@@ -75,8 +76,9 @@ test('Stage 3 export: download .md and streaming mono MP3 via self-hosted Mediab
   await page.getByTestId('skip-visuals-mode').selectOption('skip');
   await page.getByTestId('player-skip-btn').click();
 
-  // 2) Download MP3 audio (streaming Int16 -> self-hosted Mediabunny LAME MP3 worker)
+  // 2) Download MP3 audio from side drawer (streaming Int16 -> self-hosted Mediabunny LAME MP3 worker)
   const audioDownloadPromise = page.waitForEvent('download', { timeout: 300_000 });
+  await page.getByTestId('menu-toggle').click();
   await page.getByTestId('download-audio').click();
   await expect(page.getByTestId('audio-export-banner')).toBeVisible({ timeout: 15_000 });
 
