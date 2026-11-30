@@ -125,6 +125,13 @@ function productionCspPlugin(): Plugin {
 export default defineConfig({
   // Relative base works identically at root (/), GitHub Pages (/pdf-reader/), and extensions.
   base: './',
+  // Emit JSON as a single `JSON.parse(...)` default export instead of tens of thousands of
+  // named top-level `const` bindings (which overflows Windows Chrome's smaller worker stack
+  // when bundling large G2P lexicons like `phonemize/en-g2p`'s `exceptions.json`).
+  json: {
+    namedExports: false,
+    stringify: true,
+  },
   plugins: [react(), copyOnnxRuntimeAssets(), productionCspPlugin()],
   worker: {
     format: 'es',

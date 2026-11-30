@@ -42,7 +42,7 @@ async function probeWebGpu(): Promise<{ available: boolean; info: string }> {
   };
   if (!nav.gpu) return { available: false, info: 'navigator.gpu unavailable' };
   try {
-    const adapter = await nav.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    const adapter = await nav.gpu.requestAdapter();
     if (!adapter) return { available: false, info: 'No WebGPU adapter returned' };
     const info = adapter.info
       ? [adapter.info.vendor, adapter.info.architecture, adapter.info.description]

@@ -49,6 +49,9 @@ export class SupertonicTtsEngine implements TtsEngine {
   private readonly backend: ExecutionBackend;
   private loaded = false;
   private loadPromise: Promise<void> | null = null;
+  private progressListeners = new Set<(progress: ProgressPayload) => void>();
+  private lastProgress: ProgressPayload | null = null;
+  private readonly canRecreateAdapter: boolean;
   actualBackend: ExecutionBackend;
 
   constructor(
@@ -57,9 +60,11 @@ export class SupertonicTtsEngine implements TtsEngine {
   ) {
     if (typeof adapterOrFactory === 'function') {
       this.createAdapter = adapterOrFactory;
+      this.canRecreateAdapter = true;
     } else {
       this.adapter = adapterOrFactory;
       this.createAdapter = () => adapterOrFactory;
+      this.canRecreateAdapter = false;
     }
     this.backend = backend;
     this.actualBackend = backend;
@@ -79,22 +84,47 @@ export class SupertonicTtsEngine implements TtsEngine {
 
   async load(onProgress?: (progress: ProgressPayload) => void): Promise<void> {
     if (this.loaded) return;
+    if (onProgress) {
+      this.progressListeners.add(onProgress);
+      if (this.lastProgress) {
+        onProgress(this.lastProgress);
+      }
+    }
     if (!this.loadPromise) {
       if (!this.adapter) {
         this.adapter = this.createAdapter();
       }
       this.loadPromise = this.adapter
-        .init(this.backend, onProgress)
+        .init(this.backend, (progress) => {
+          this.lastProgress = progress;
+          for (const listener of this.progressListeners) {
+            listener(progress);
+          }
+        })
         .then((info) => {
           this.actualBackend = info.actualBackend;
           this.loaded = true;
         })
         .catch((err) => {
-          this.loadPromise = null;
+          if (this.canRecreateAdapter) {
+            this.adapter?.terminate();
+            this.adapter = null;
+          }
           throw err;
+        })
+        .finally(() => {
+          this.loadPromise = null;
+          this.lastProgress = null;
+          this.progressListeners.clear();
         });
     }
-    return this.loadPromise;
+    try {
+      await this.loadPromise;
+    } finally {
+      if (onProgress) {
+        this.progressListeners.delete(onProgress);
+      }
+    }
   }
 
   voices(_lang: string): TtsVoiceInfo[] {
@@ -127,6 +157,8 @@ export class SupertonicTtsEngine implements TtsEngine {
   dispose(): void {
     this.loaded = false;
     this.loadPromise = null;
+    this.lastProgress = null;
+    this.progressListeners.clear();
     this.adapter?.terminate();
     this.adapter = null;
   }

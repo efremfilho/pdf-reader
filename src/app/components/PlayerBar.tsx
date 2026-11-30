@@ -13,6 +13,7 @@ interface PlayerBarProps {
   speechLang: 'pt' | 'en';
   skipOptions: SkipOptions;
   showBackToReading: boolean;
+  suppressBusyStatus?: boolean;
   messages: UiMessages;
   onTogglePlay: () => void;
   onPrev: () => void;
@@ -38,6 +39,7 @@ export function PlayerBar({
   speechLang,
   skipOptions,
   showBackToReading,
+  suppressBusyStatus = false,
   messages,
   onTogglePlay,
   onPrev,
@@ -186,15 +188,12 @@ export function PlayerBar({
           </div>
         )}
 
-        {(state.status === 'loading-model' || state.status === 'buffering') && (
+        {state.status === 'buffering' && !suppressBusyStatus && (
           <div className="player-status-line" data-testid="player-busy-status" role="status">
-            <span>
-              {state.modelProgressText ||
-                (state.status === 'loading-model' ? messages.loadingVoice : messages.synthesizing)}
-            </span>
-            {state.modelDownloadPercent !== null && (
-              <progress max={100} value={state.modelDownloadPercent} className="progress-bar" />
-            )}
+            <span>{messages.synthesizing}</span>
+            <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100}>
+              <div className="progress-fill-indeterminate" />
+            </div>
           </div>
         )}
 

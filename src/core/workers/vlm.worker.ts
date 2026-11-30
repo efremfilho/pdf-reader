@@ -37,7 +37,7 @@ async function probeWebGpuCapabilities(): Promise<{ available: boolean; hasFp16:
   };
   if (!nav.gpu) return { available: false, hasFp16: false };
   try {
-    const adapter = await nav.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    const adapter = await nav.gpu.requestAdapter();
     if (!adapter) return { available: false, hasFp16: false };
     const desc = [adapter.info?.vendor, adapter.info?.architecture, adapter.info?.description]
       .filter(Boolean)

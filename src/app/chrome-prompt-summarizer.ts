@@ -58,6 +58,7 @@ function getLanguageModelApi(): ChromeLanguageModelStatic | null {
 export class ChromePromptVisualSummarizer implements VisualSummarizer {
   readonly id = 'chrome-prompt-api' as const;
   private sessions = new Map<string, ChromeLanguageModelSession>();
+  private availabilityCache = new Map<'pt' | 'en', boolean>();
 
   private buildCapabilityOptions(lang: 'pt' | 'en') {
     return {
@@ -70,12 +71,17 @@ export class ChromePromptVisualSummarizer implements VisualSummarizer {
   }
 
   async isAvailable(lang: 'pt' | 'en'): Promise<boolean> {
+    const cached = this.availabilityCache.get(lang);
+    if (cached !== undefined) return cached;
     const api = getLanguageModelApi();
     if (!api) return false;
     try {
       const status = await api.availability(this.buildCapabilityOptions(lang));
-      return status === 'available';
+      const available = status === 'available';
+      this.availabilityCache.set(lang, available);
+      return available;
     } catch {
+      this.availabilityCache.set(lang, false);
       return false;
     }
   }
@@ -134,5 +140,6 @@ export class ChromePromptVisualSummarizer implements VisualSummarizer {
       }
     }
     this.sessions.clear();
+    this.availabilityCache.clear();
   }
 }

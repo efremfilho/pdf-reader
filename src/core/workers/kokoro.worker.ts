@@ -16,8 +16,8 @@ import { KOKORO_MODEL, MODEL_BASE_URL } from '../config.ts';
 import { fetchModelArrayBuffer } from '../model-cache.ts';
 import { configureSelfHostedOrtWasm } from '../ort-wasm.ts';
 import { resolveKokoroVoiceSpec } from '../tts/kokoro-engine.ts';
-import { durationsToWordTimings, tokenizeEnglishForKokoro } from '../tts/kokoro-phonemize.ts';
 import { tokenizePtBrForKokoro } from '../tts/kokoro-pt-br-g2p.ts';
+import { durationsToWordTimings } from '../tts/kokoro-vocab.ts';
 import type { WordTiming } from '../tts/types.ts';
 import type { ExecutionBackend } from '../types.ts';
 import type { TtsWorkerRequest, TtsWorkerResponse } from '../worker-protocol.ts';
@@ -30,6 +30,14 @@ let session: OrtNamespace.InferenceSession | null = null;
 let loadedBackend: ExecutionBackend | null = null;
 let activeModelBase = MODEL_BASE_URL;
 const voiceCache = new Map<string, Float32Array>();
+let enTokenizerPromise: Promise<typeof import('../tts/kokoro-phonemize.ts')> | null = null;
+
+function loadEnglishTokenizer() {
+  if (!enTokenizerPromise) {
+    enTokenizerPromise = import('../tts/kokoro-phonemize.ts');
+  }
+  return enTokenizerPromise;
+}
 
 function post(msg: TtsWorkerResponse, transfer: Transferable[] = []) {
   self.postMessage(msg, transfer);
@@ -46,7 +54,7 @@ async function probeWebGpuCapabilities(): Promise<{ available: boolean; hasFp16:
   };
   if (!nav.gpu) return { available: false, hasFp16: false };
   try {
-    const adapter = await nav.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    const adapter = await nav.gpu.requestAdapter();
     if (!adapter) return { available: false, hasFp16: false };
     const desc = [adapter.info?.vendor, adapter.info?.architecture, adapter.info?.description]
       .filter(Boolean)
@@ -225,7 +233,7 @@ self.onmessage = async (event: MessageEvent<TtsWorkerRequest>) => {
       const chunks =
         voiceSpec.dialect === 'pt-BR'
           ? tokenizePtBrForKokoro(req.text)
-          : tokenizeEnglishForKokoro(req.text, voiceSpec.dialect);
+          : (await loadEnglishTokenizer()).tokenizeEnglishForKokoro(req.text, voiceSpec.dialect);
       const sampleRate = KOKORO_MODEL.sampleRate;
       const gapSamples = Math.round(sampleRate * 0.08); // 80 ms inter-chunk breath pause
 

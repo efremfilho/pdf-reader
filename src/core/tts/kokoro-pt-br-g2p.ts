@@ -11,7 +11,7 @@ import {
   KOKORO_VOCAB,
   type KokoroTokenizedChunk,
   type KokoroWordTokenSpan,
-} from './kokoro-phonemize.ts';
+} from './kokoro-vocab.ts';
 
 const PUNCT_ONLY_RE = /^[\s.,!?;:\-—–…"'()[\]{}“”‘’]+$/;
 const SURFACE_PT_RE =

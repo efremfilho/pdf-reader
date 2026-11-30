@@ -35,6 +35,7 @@ export function getAppBaseUrl(): string {
 
 class RpcWorker<TReq extends { id: number }, TRes extends { id: number; type: string }> {
   private worker: Worker;
+  private fatalError: Error | null = null;
   private pending = new Map<
     number,
     {
@@ -63,8 +64,17 @@ class RpcWorker<TReq extends { id: number }, TRes extends { id: number; type: st
       }
     };
     this.worker.onerror = (err) => {
+      const fatal = new Error(err.message || 'Worker failed to start');
+      this.fatalError = fatal;
       for (const [, entry] of this.pending) {
-        entry.reject(new Error(err.message || 'Worker crashed'));
+        entry.reject(fatal);
+      }
+      this.pending.clear();
+    };
+    this.worker.onmessageerror = () => {
+      const msgErr = new Error('Worker message deserialization failed');
+      for (const [, entry] of this.pending) {
+        entry.reject(msgErr);
       }
       this.pending.clear();
     };
@@ -75,15 +85,25 @@ class RpcWorker<TReq extends { id: number }, TRes extends { id: number; type: st
     transfer: Transferable[] = [],
     onProgress?: (p: ProgressPayload) => void,
   ): Promise<TRes> {
+    if (this.fatalError) {
+      return Promise.reject(this.fatalError);
+    }
     return new Promise((resolve, reject) => {
       this.pending.set(request.id, { resolve, reject, onProgress });
-      this.worker.postMessage(request, transfer);
+      try {
+        this.worker.postMessage(request, transfer);
+      } catch (err) {
+        this.pending.delete(request.id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
   terminate(): void {
+    const err = new Error('Worker terminated');
+    this.fatalError = err;
     for (const [, entry] of this.pending) {
-      entry.reject(new Error('Worker terminated'));
+      entry.reject(err);
     }
     this.pending.clear();
     this.worker.terminate();

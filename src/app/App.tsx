@@ -219,7 +219,7 @@ export function App() {
         return;
       }
       try {
-        const adapter = await nav.gpu.requestAdapter({ powerPreference: 'high-performance' });
+        const adapter = await nav.gpu.requestAdapter();
         if (!adapter) {
           setWebgpuSupported(false);
           setBackend('wasm');
@@ -648,11 +648,13 @@ export function App() {
               setStatusMessage(t.loadingHeronStatus(requestedBackend));
               const initRes = await heronClient.init(requestedBackend, (p) => {
                 if (p.loadedBytes && p.totalBytes) {
-                  setDownloadPercent(Math.round((p.loadedBytes / p.totalBytes) * 100));
+                  const pct = Math.min(100, Math.round((p.loadedBytes / p.totalBytes) * 100));
+                  setDownloadPercent(pct);
                   setStatusMessage(
-                    `Heron: ${formatMb(p.loadedBytes)} / ${formatMb(p.totalBytes)}`,
+                    `Heron: ${formatMb(p.loadedBytes)} / ${formatMb(p.totalBytes)} (${pct}%)`,
                   );
                 } else if (p.detail) {
+                  setDownloadPercent(null);
                   setStatusMessage(p.detail);
                 }
               });
@@ -930,9 +932,44 @@ export function App() {
   );
 
   const showPlayer = Boolean(doc && !doc.isScanned);
+  const isVoiceModelBusy =
+    playerState.status === 'preparing' || playerState.status === 'loading-model';
+  const showUnifiedLoading = !exportProgress && (isProcessing || isVoiceModelBusy);
+
+  const pagePercent =
+    isProcessing && doc && doc.pageCount > 0 && doc.processedPages > 0
+      ? Math.min(100, Math.round((doc.processedPages / doc.pageCount) * 100))
+      : null;
+
+  const unifiedLoadingText = (() => {
+    const docText = isProcessing
+      ? statusMessage || t.processingPages(doc?.processedPages ?? 0, doc?.pageCount ?? 1)
+      : null;
+    const voiceText = isVoiceModelBusy
+      ? playerState.modelProgressText ||
+        (playerState.status === 'loading-model' ? t.loadingVoice : t.preparingAudio)
+      : null;
+    if (docText && voiceText) return `${docText} · ${voiceText}`;
+    return docText || voiceText || '';
+  })();
+
+  const unifiedLoadingPercent: number | null = (() => {
+    if (isProcessing && downloadPercent !== null && downloadPercent > 0) return downloadPercent;
+    if (isVoiceModelBusy && playerState.modelDownloadPercent !== null && playerState.modelDownloadPercent > 0) {
+      return playerState.modelDownloadPercent;
+    }
+    if (pagePercent !== null && pagePercent > 0) return pagePercent;
+    return null;
+  })();
+
+  const exportBarPercent: number | null =
+    exportProgress && !(exportProgress.phase === 'loading-model' && exportProgress.percent <= 0)
+      ? exportProgress.percent
+      : null;
 
   return (
     <div className="shell">
+      <div className="sticky-chrome">
       <header className="topbar">
         <div className="topbar-left">
           <strong className="brand-title">{source ? source.name : t.appTitle}</strong>
@@ -1026,6 +1063,73 @@ export function App() {
           )}
         </div>
       </header>
+
+      {exportProgress && (
+        <div
+          className="sticky-banner-wrap export-banner"
+          data-testid="audio-export-banner"
+          role="status"
+        >
+          <div className="sticky-banner-inner">
+            <div className="export-banner-row">
+              <span>
+                {exportProgress.phase === 'loading-model'
+                  ? `${t.loadingVoice}${exportProgress.detail ? ` (${exportProgress.detail})` : ''}`
+                  : exportProgress.phase === 'finalizing'
+                    ? t.exportingAudioFinalizing(exportProgress.format)
+                    : t.exportingAudio(
+                        exportProgress.current,
+                        exportProgress.total,
+                        exportProgress.format,
+                      )}
+              </span>
+              <button
+                type="button"
+                className="btn-secondary compact-btn"
+                data-testid="cancel-audio-export"
+                onClick={handleCancelAudioExport}
+              >
+                {t.cancelExport}
+              </button>
+            </div>
+            <div
+              className="progress-track"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={exportBarPercent ?? undefined}
+            >
+              {exportBarPercent !== null ? (
+                <div className="progress-fill" style={{ width: `${exportBarPercent}%` }} />
+              ) : (
+                <div className="progress-fill-indeterminate" />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showUnifiedLoading && (
+        <div className="sticky-banner-wrap" data-testid="progress-banner" role="status">
+          <div className="sticky-banner-inner">
+            <span>{unifiedLoadingText}</span>
+            <div
+              className="progress-track"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={unifiedLoadingPercent ?? undefined}
+            >
+              {unifiedLoadingPercent !== null ? (
+                <div className="progress-fill" style={{ width: `${unifiedLoadingPercent}%` }} />
+              ) : (
+                <div className="progress-fill-indeterminate" />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+      </div>
 
       {settingsOpen && (
         <aside className="settings-panel" data-testid="settings-panel" aria-label={t.settings}>
@@ -1140,33 +1244,6 @@ export function App() {
           </div>
         )}
 
-        {exportProgress && (
-          <div className="banner banner-info export-banner" data-testid="audio-export-banner" role="status">
-            <div className="export-banner-row">
-              <span>
-                {exportProgress.phase === 'loading-model'
-                  ? `${t.loadingVoice}${exportProgress.detail ? ` (${exportProgress.detail})` : ''}`
-                  : exportProgress.phase === 'finalizing'
-                    ? t.exportingAudioFinalizing(exportProgress.format)
-                    : t.exportingAudio(
-                        exportProgress.current,
-                        exportProgress.total,
-                        exportProgress.format,
-                      )}
-              </span>
-              <button
-                type="button"
-                className="btn-secondary compact-btn"
-                data-testid="cancel-audio-export"
-                onClick={handleCancelAudioExport}
-              >
-                {t.cancelExport}
-              </button>
-            </div>
-            <progress max={100} value={exportProgress.percent} className="progress-bar" />
-          </div>
-        )}
-
         {exportNotice && !exportProgress && (
           <div className="banner banner-ok" data-testid="audio-export-notice" role="status">
             {exportNotice}
@@ -1176,26 +1253,19 @@ export function App() {
         {vlmProgressText && (
           <div className="banner banner-info" data-testid="vlm-progress-banner" role="status">
             <span>{vlmProgressText}</span>
-            {vlmDownloadPercent !== null && (
-              <progress max={100} value={vlmDownloadPercent} className="progress-bar" />
-            )}
-          </div>
-        )}
-
-        {(isProcessing || playerState.status === 'preparing') && (
-          <div className="banner banner-info" data-testid="progress-banner" role="status">
-            <span>
-              {isProcessing
-                ? statusMessage || t.processingPages(doc?.processedPages ?? 0, doc?.pageCount ?? 1)
-                : playerState.modelProgressText || t.preparingAudio}
-            </span>
-            {(isProcessing ? downloadPercent : playerState.modelDownloadPercent) !== null && (
-              <progress
-                max={100}
-                value={(isProcessing ? downloadPercent : playerState.modelDownloadPercent) ?? 0}
-                className="progress-bar"
-              />
-            )}
+            <div
+              className="progress-track"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={vlmDownloadPercent ?? undefined}
+            >
+              {vlmDownloadPercent !== null && vlmDownloadPercent > 0 ? (
+                <div className="progress-fill" style={{ width: `${vlmDownloadPercent}%` }} />
+              ) : (
+                <div className="progress-fill-indeterminate" />
+              )}
+            </div>
           </div>
         )}
 
@@ -1343,6 +1413,7 @@ export function App() {
               playerState.status === 'buffering' ||
               playerState.status === 'paused')
           }
+          suppressBusyStatus={Boolean(exportProgress || showUnifiedLoading)}
           messages={t}
           onTogglePlay={handleTogglePlay}
           onPrev={handlePrevSentence}

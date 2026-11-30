@@ -288,15 +288,17 @@ export class SynchronizedAudioPlayer {
         await this.engine.load((p: ProgressPayload) => {
           if (token !== this.playToken) return;
           if (p.loadedBytes && p.totalBytes) {
-            this.modelDownloadPercent = Math.min(
-              100,
-              Math.round((p.loadedBytes / p.totalBytes) * 100),
-            );
+            const pct = Math.min(100, Math.round((p.loadedBytes / p.totalBytes) * 100));
+            this.modelDownloadPercent = pct;
             const mbLoaded = (p.loadedBytes / 1048576).toFixed(1);
             const mbTotal = (p.totalBytes / 1048576).toFixed(1);
-            this.modelProgressText = `${engineLabel}: ${mbLoaded} / ${mbTotal} MB`;
+            this.modelProgressText = `${engineLabel}: ${mbLoaded} / ${mbTotal} MB (${pct}%)`;
+          } else if (p.stage === 'session') {
+            this.modelDownloadPercent = null;
+            this.modelProgressText = p.detail || `${engineLabel}: initializing…`;
           } else if (p.detail) {
-            this.modelProgressText = `${engineLabel}: ${p.stage} ${p.detail}`;
+            this.modelDownloadPercent = null;
+            this.modelProgressText = `${engineLabel}: ${p.detail}`;
           }
           this.emitState();
         }, targetVoice);
@@ -317,8 +319,9 @@ export class SynchronizedAudioPlayer {
       this.modelProgressText = null;
       this.modelDownloadPercent = null;
       this.emitState();
-    } catch {
+    } catch (err) {
       if (token !== this.playToken) return;
+      console.warn('Background voice prewarm failed:', err);
       // Silent prewarm failure should never interrupt reading; Play will retry with visible error.
       this.status = 'idle';
       this.modelProgressText = null;
@@ -332,7 +335,11 @@ export class SynchronizedAudioPlayer {
     this.activeAudio.pause();
     this.stopRafLoop();
     this.synthQueue.pauseLookahead();
-    if (this.status !== 'idle') {
+    this.modelProgressText = null;
+    this.modelDownloadPercent = null;
+    if (this.status === 'preparing' || this.status === 'loading-model') {
+      this.status = this.activeClip ? 'paused' : 'idle';
+    } else if (this.status !== 'idle') {
       this.status = 'paused';
     }
     this.emitState();
@@ -390,15 +397,17 @@ export class SynchronizedAudioPlayer {
         await this.engine.load((p: ProgressPayload) => {
           if (token !== this.playToken) return;
           if (p.loadedBytes && p.totalBytes) {
-            this.modelDownloadPercent = Math.min(
-              100,
-              Math.round((p.loadedBytes / p.totalBytes) * 100),
-            );
+            const pct = Math.min(100, Math.round((p.loadedBytes / p.totalBytes) * 100));
+            this.modelDownloadPercent = pct;
             const mbLoaded = (p.loadedBytes / 1048576).toFixed(1);
             const mbTotal = (p.totalBytes / 1048576).toFixed(1);
-            this.modelProgressText = `${engineLabel}: ${mbLoaded} / ${mbTotal} MB`;
+            this.modelProgressText = `${engineLabel}: ${mbLoaded} / ${mbTotal} MB (${pct}%)`;
+          } else if (p.stage === 'session') {
+            this.modelDownloadPercent = null;
+            this.modelProgressText = p.detail || `${engineLabel}: initializing…`;
           } else if (p.detail) {
-            this.modelProgressText = `${engineLabel}: ${p.stage} ${p.detail}`;
+            this.modelDownloadPercent = null;
+            this.modelProgressText = `${engineLabel}: ${p.detail}`;
           }
           this.emitState();
         }, this.voice);

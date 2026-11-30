@@ -74,6 +74,8 @@ export class KokoroTtsEngine implements TtsEngine {
   private readonly backend: ExecutionBackend;
   private loaded = false;
   private loadPromise: Promise<void> | null = null;
+  private progressListeners = new Set<(progress: ProgressPayload) => void>();
+  private lastProgress: ProgressPayload | null = null;
   actualBackend: ExecutionBackend;
 
   constructor(createAdapter: () => KokoroWorkerAdapter, backend: ExecutionBackend) {
@@ -96,22 +98,46 @@ export class KokoroTtsEngine implements TtsEngine {
 
   async load(onProgress?: (progress: ProgressPayload) => void): Promise<void> {
     if (this.loaded) return;
+    if (onProgress) {
+      this.progressListeners.add(onProgress);
+      if (this.lastProgress) {
+        onProgress(this.lastProgress);
+      }
+    }
     if (!this.loadPromise) {
       if (!this.adapter) {
         this.adapter = this.createAdapter();
       }
       this.loadPromise = this.adapter
-        .init(this.backend, onProgress)
+        .init(this.backend, (progress) => {
+          this.lastProgress = progress;
+          for (const listener of this.progressListeners) {
+            listener(progress);
+          }
+        })
         .then((info) => {
           this.actualBackend = info.actualBackend;
           this.loaded = true;
         })
         .catch((err) => {
-          this.loadPromise = null;
+          // Discard crashed/failed workers so retries start cleanly.
+          this.adapter?.terminate();
+          this.adapter = null;
           throw err;
+        })
+        .finally(() => {
+          this.loadPromise = null;
+          this.lastProgress = null;
+          this.progressListeners.clear();
         });
     }
-    return this.loadPromise;
+    try {
+      await this.loadPromise;
+    } finally {
+      if (onProgress) {
+        this.progressListeners.delete(onProgress);
+      }
+    }
   }
 
   voices(lang: string): TtsVoiceInfo[] {
@@ -147,6 +173,8 @@ export class KokoroTtsEngine implements TtsEngine {
   dispose(): void {
     this.loaded = false;
     this.loadPromise = null;
+    this.lastProgress = null;
+    this.progressListeners.clear();
     this.adapter?.terminate();
     this.adapter = null;
   }
