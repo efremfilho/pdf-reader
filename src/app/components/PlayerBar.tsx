@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { KOKORO_VOICES } from '../../core/tts/kokoro-engine.ts';
+import { KOKORO_EN_VOICES, KOKORO_PT_VOICES } from '../../core/tts/kokoro-engine.ts';
 import { SUPERTONIC_VOICES } from '../../core/tts/supertonic-engine.ts';
 import type { SkipOptions, VisualReadMode } from '../../core/tts/types.ts';
 import type { PlayerSnapshot } from '../audio-controller.ts';
@@ -288,21 +288,40 @@ export function PlayerBar({
               data-testid="voice-select"
               onChange={(e) => onVoiceChange(e.target.value)}
             >
-              <optgroup label={messages.voiceGroupSupertonic}>
-                {SUPERTONIC_VOICES.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.id}
-                  </option>
-                ))}
-              </optgroup>
-              {speechLang === 'en' && (
-                <optgroup label={messages.voiceGroupKokoro}>
-                  {KOKORO_VOICES.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.label}
-                    </option>
-                  ))}
-                </optgroup>
+              {speechLang === 'pt' ? (
+                <>
+                  <optgroup label={messages.voiceGroupKokoroPt}>
+                    {KOKORO_PT_VOICES.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label={messages.voiceGroupSupertonicPt}>
+                    {SUPERTONIC_VOICES.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.id}
+                      </option>
+                    ))}
+                  </optgroup>
+                </>
+              ) : (
+                <>
+                  <optgroup label={messages.voiceGroupSupertonic}>
+                    {SUPERTONIC_VOICES.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.id}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label={messages.voiceGroupKokoro}>
+                    {KOKORO_EN_VOICES.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                </>
               )}
             </select>
 

@@ -9,7 +9,7 @@
 
 import { SUPERTONIC_MODEL } from '../config.ts';
 import type { ProgressPayload } from '../worker-protocol.ts';
-import { KOKORO_VOICES, isKokoroVoice } from './kokoro-engine.ts';
+import { KOKORO_EN_VOICES, KOKORO_PT_VOICES, isKokoroVoice } from './kokoro-engine.ts';
 import { SUPERTONIC_VOICES } from './supertonic-engine.ts';
 import type { TtsEngine, TtsSynthesisResult, TtsSynthesizeOptions, TtsVoiceInfo } from './types.ts';
 
@@ -46,8 +46,11 @@ export class MultiTtsEngine implements TtsEngine {
   }
 
   voices(lang: string): TtsVoiceInfo[] {
+    if (lang === 'pt') {
+      return [...KOKORO_PT_VOICES, ...SUPERTONIC_VOICES];
+    }
     if (lang === 'en') {
-      return [...SUPERTONIC_VOICES, ...KOKORO_VOICES];
+      return [...SUPERTONIC_VOICES, ...KOKORO_EN_VOICES];
     }
     return [...SUPERTONIC_VOICES];
   }

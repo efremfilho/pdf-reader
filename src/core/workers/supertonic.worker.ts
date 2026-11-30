@@ -11,6 +11,7 @@
 
 import { env, pipeline, type TextToAudioPipeline } from '@huggingface/transformers';
 import { MODEL_BASE_URL, SUPERTONIC_MODEL } from '../config.ts';
+import { fetchModelArrayBuffer } from '../model-cache.ts';
 import { configureSelfHostedOrtWasm } from '../ort-wasm.ts';
 import type { ExecutionBackend } from '../types.ts';
 import type { TtsWorkerRequest, TtsWorkerResponse } from '../worker-protocol.ts';
@@ -18,6 +19,7 @@ import type { TtsWorkerRequest, TtsWorkerResponse } from '../worker-protocol.ts'
 let ttsPipeline: TextToAudioPipeline | null = null;
 let loadedBackend: ExecutionBackend | null = null;
 let activeModelBase = MODEL_BASE_URL;
+const voiceEmbeddingCache = new Map<string, Float32Array>();
 
 function post(msg: TtsWorkerResponse, transfer: Transferable[] = []) {
   self.postMessage(msg, transfer);
@@ -94,6 +96,24 @@ function wrapSupertonicChunk(chunk: string, lang: string): string {
 function voiceEmbeddingUrl(modelBase: string, voice: string): string {
   const safeVoice = (SUPERTONIC_MODEL.voices as readonly string[]).includes(voice) ? voice : 'F1';
   return `${modelBase.replace(/\/+$/, '')}/${SUPERTONIC_MODEL.repoId}/resolve/main/voices/${safeVoice}.bin`;
+}
+
+/**
+ * Fetches a Supertonic speaker embedding once via Cache Storage and caches the
+ * decoded Float32Array in worker RAM so subsequent sentences make ZERO network
+ * requests and work completely offline.
+ */
+async function loadVoiceEmbedding(modelBase: string, voice: string): Promise<Float32Array> {
+  const safeVoice = (SUPERTONIC_MODEL.voices as readonly string[]).includes(voice) ? voice : 'F1';
+  const cacheKey = `${modelBase}|${safeVoice}`;
+  const cached = voiceEmbeddingCache.get(cacheKey);
+  if (cached) return cached;
+
+  const url = voiceEmbeddingUrl(modelBase, safeVoice);
+  const fetched = await fetchModelArrayBuffer(url);
+  const embedding = new Float32Array(fetched.buffer);
+  voiceEmbeddingCache.set(cacheKey, embedding);
+  return embedding;
 }
 
 function concatPcmChunks(chunks: Float32Array[], sampleRate: number): Float32Array {
@@ -249,7 +269,7 @@ self.onmessage = async (event: MessageEvent<TtsWorkerRequest>) => {
       }
 
       const chunks = chunkTextForSupertonic(req.text, req.lang);
-      const voiceUrl = voiceEmbeddingUrl(activeModelBase, req.voice);
+      const voiceEmbedding = await loadVoiceEmbedding(activeModelBase, req.voice);
       const t0 = performance.now();
 
       let sampleRate: number = SUPERTONIC_MODEL.sampleRate;
@@ -261,7 +281,7 @@ self.onmessage = async (event: MessageEvent<TtsWorkerRequest>) => {
           text: string,
           options: Record<string, unknown>,
         ) => Promise<{ audio: Float32Array; sampling_rate: number }>)(wrapped, {
-          speaker_embeddings: voiceUrl,
+          speaker_embeddings: voiceEmbedding,
           num_inference_steps: req.numInferenceSteps ?? 5,
           speed: 1.0, // Always synthesize at 1x; playback speed is controlled live by HTMLAudioElement.playbackRate
         });

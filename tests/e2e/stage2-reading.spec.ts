@@ -21,6 +21,7 @@ test('Stage 2 WASM reading smoke test: play audio, sentence & word Custom Highli
 }) => {
   const unexpectedRequests: string[] = [];
   const externalScriptsOrWasm: string[] = [];
+  const voiceBinRequests: string[] = [];
   const consoleErrors: string[] = [];
 
   page.on('console', (msg) => {
@@ -29,6 +30,9 @@ test('Stage 2 WASM reading smoke test: play audio, sentence & word Custom Highli
   page.on('pageerror', (err) => consoleErrors.push(err.message));
   page.on('request', (req) => {
     const url = req.url();
+    if (url.includes('/voices/') && url.endsWith('.bin')) {
+      voiceBinRequests.push(url);
+    }
     if (!isAllowedUrl(url)) unexpectedRequests.push(`${req.resourceType()} ${url}`);
     if (
       (req.resourceType() === 'script' || url.includes('.wasm')) &&
@@ -138,6 +142,8 @@ test('Stage 2 WASM reading smoke test: play audio, sentence & word Custom Highli
   expect(storageCheck.ssKeys).toEqual([]);
   expect(storageCheck.dbNames).toEqual([]);
   expect(storageCheck.docUrlsInCache).toEqual([]);
+  // Voice embedding `F1.bin` must be fetched ONCE and cached in memory/Cache Storage (never per sentence!).
+  expect(voiceBinRequests.length).toBeLessThanOrEqual(1);
   expect(externalScriptsOrWasm).toEqual([]);
   expect(unexpectedRequests).toEqual([]);
   expect(consoleErrors).toEqual([]);

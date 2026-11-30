@@ -98,10 +98,13 @@ const MESSAGES = {
     enableVlmButton: 'Download local VLM for visual summaries (~716–788 MB)',
     disableVlmButton: 'Disable local VLM',
     loadingVlmStatus: 'Loading visual summary model (Qwen3.5-0.8B)…',
-    // Stage 5 polish & Kokoro EN
+    // Stage 5 polish & Kokoro EN + PT-BR
     readingProgressAria: 'Reading progress',
-    voiceGroupSupertonic: 'Supertonic 3 (PT & EN)',
+    voiceGroupSupertonic: 'Supertonic 3 (EN)',
+    voiceGroupSupertonicPt: 'Supertonic 3 (PT — European accent)',
     voiceGroupKokoro: 'Kokoro 82M (EN · word timestamps)',
+    voiceGroupKokoroPt: 'Kokoro 82M (Portuguese BR · timestamps)',
+    preparingAudio: 'Preparing audio for instant playback…',
     loadingHeronStatus: (b: string) => `Loading Docling Heron (${b})…`,
     sampleScanned: 'Scanned',
   },
@@ -195,10 +198,13 @@ const MESSAGES = {
     enableVlmButton: 'Baixar VLM local para resumir gráficos/tabelas (~716–788 MB)',
     disableVlmButton: 'Desativar VLM local',
     loadingVlmStatus: 'Carregando modelo visual (Qwen3.5-0.8B)…',
-    // Stage 5 polish & Kokoro EN
+    // Stage 5 polish & Kokoro EN + PT-BR
     readingProgressAria: 'Progresso da leitura',
-    voiceGroupSupertonic: 'Supertonic 3 (PT e EN)',
+    voiceGroupSupertonic: 'Supertonic 3 (EN)',
+    voiceGroupSupertonicPt: 'Supertonic 3 (PT — sotaque de Portugal)',
     voiceGroupKokoro: 'Kokoro 82M (EN · timestamps por palavra)',
+    voiceGroupKokoroPt: 'Kokoro 82M (Português BR · timestamps)',
+    preparingAudio: 'Preparando áudio para tocar na hora…',
     loadingHeronStatus: (b: string) => `Carregando Docling Heron (${b})…`,
     sampleScanned: 'Escaneado',
   },

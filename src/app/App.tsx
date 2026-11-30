@@ -18,7 +18,11 @@ import {
   inspectDownloadedModelCacheBytes,
 } from '../core/model-cache.ts';
 import { buildReadingQueue } from '../core/tts/reading-queue.ts';
-import { KokoroTtsEngine, isKokoroVoice } from '../core/tts/kokoro-engine.ts';
+import {
+  KokoroTtsEngine,
+  isKokoroEnVoice,
+  isKokoroPtVoice,
+} from '../core/tts/kokoro-engine.ts';
 import { MultiTtsEngine } from '../core/tts/multi-engine.ts';
 import { SupertonicTtsEngine } from '../core/tts/supertonic-engine.ts';
 import { DEFAULT_SKIP_OPTIONS, type SkipOptions } from '../core/tts/types.ts';
@@ -113,6 +117,8 @@ export function App() {
   );
   const [speechLang, setSpeechLang] = useState<'pt' | 'en'>('en');
   const speechLangManualRef = useRef(false);
+  const voiceManualRef = useRef(false);
+  const prewarmedSourceIdRef = useRef<string | null>(null);
 
   const [analyzerMode, setAnalyzerMode] = useState<LayoutAnalyzerMode>('heron');
   const [backend, setBackend] = useState<ExecutionBackend>('wasm');
@@ -402,12 +408,39 @@ export function App() {
     }
   }, [doc, speechLang]);
 
-  // Kokoro is English-only: fall back cleanly to Supertonic 3 when reading Portuguese.
+  // Match voice dialect automatically when switching languages or opening a PT-BR PDF:
+  // - Portuguese defaults to Kokoro `pf_dora` (genuine Brazilian Portuguese + timestamps)
+  //   unless the user explicitly chose a Supertonic voice for PT.
+  // - English switches away from `pt-BR` Kokoro voices to `kokoro:af_heart` (or `F1`).
   useEffect(() => {
-    if (speechLang === 'pt' && isKokoroVoice(voice)) {
-      setVoice('F1');
+    if (speechLang === 'pt') {
+      if (isKokoroEnVoice(voice) || (!voiceManualRef.current && !isKokoroPtVoice(voice))) {
+        setVoice('kokoro:pf_dora');
+      }
+    } else if (speechLang === 'en' && isKokoroPtVoice(voice)) {
+      setVoice(voiceManualRef.current ? 'kokoro:af_heart' : 'F1');
     }
   }, [speechLang, voice]);
+
+  // Unified loading: as soon as page 1 is ready in Heron mode (or when models are already cached),
+  // pre-warm the voice engine + first sentence in the background so Play starts immediately.
+  useEffect(() => {
+    if (!source || !doc || doc.isScanned || readingQueue.length === 0) return;
+    if (prewarmedSourceIdRef.current === source.id) return;
+    // Wait for language/voice auto-selection to align before prewarming so we don't warm the wrong engine!
+    if (!speechLangManualRef.current && doc.language !== speechLang) return;
+    if (speechLang === 'pt' && !voiceManualRef.current && !isKokoroPtVoice(voice)) return;
+    if (speechLang === 'en' && isKokoroPtVoice(voice)) return;
+
+    const shouldPrewarm = analyzerMode === 'heron' || cacheBytes > 0;
+    if (!shouldPrewarm) return;
+
+    prewarmedSourceIdRef.current = source.id;
+    const p = ensurePlayer();
+    p.setQueue(readingQueue, speechLang, voice);
+    p.setSpeed(speed);
+    void p.prewarm();
+  }, [analyzerMode, cacheBytes, doc, ensurePlayer, readingQueue, source, speechLang, speed, voice]);
 
   useEffect(() => {
     if (!doc || doc.isScanned) return;
@@ -578,6 +611,8 @@ export function App() {
       summaryCacheRef.current.clear();
       summaryAttemptedRef.current.clear();
       speechLangManualRef.current = false;
+      voiceManualRef.current = false;
+      prewarmedSourceIdRef.current = null;
 
       const controller = new AbortController();
       abortRef.current = controller;
@@ -1147,13 +1182,19 @@ export function App() {
           </div>
         )}
 
-        {isProcessing && (
+        {(isProcessing || playerState.status === 'preparing') && (
           <div className="banner banner-info" data-testid="progress-banner" role="status">
             <span>
-              {statusMessage || t.processingPages(doc?.processedPages ?? 0, doc?.pageCount ?? 1)}
+              {isProcessing
+                ? statusMessage || t.processingPages(doc?.processedPages ?? 0, doc?.pageCount ?? 1)
+                : playerState.modelProgressText || t.preparingAudio}
             </span>
-            {downloadPercent !== null && (
-              <progress max={100} value={downloadPercent} className="progress-bar" />
+            {(isProcessing ? downloadPercent : playerState.modelDownloadPercent) !== null && (
+              <progress
+                max={100}
+                value={(isProcessing ? downloadPercent : playerState.modelDownloadPercent) ?? 0}
+                className="progress-bar"
+              />
             )}
           </div>
         )}
@@ -1308,7 +1349,10 @@ export function App() {
           onNext={handleNextSentence}
           onSeekIndex={handleSeekIndex}
           onSpeedChange={handleSpeedChange}
-          onVoiceChange={setVoice}
+          onVoiceChange={(nextVoice) => {
+            voiceManualRef.current = true;
+            setVoice(nextVoice);
+          }}
           onSpeechLangChange={(nextLang) => {
             speechLangManualRef.current = true;
             setSpeechLang(nextLang);

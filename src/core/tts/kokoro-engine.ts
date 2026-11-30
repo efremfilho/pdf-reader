@@ -1,10 +1,12 @@
 /**
- * Kokoro-82M v1.0 Timestamped implementation of `TtsEngine` (English only).
+ * Kokoro-82M v1.0 Timestamped implementation of `TtsEngine` (Brazilian
+ * Portuguese `pt-BR` and English `en-US` / `en-GB`).
  *
- * Uses `onnx-community/Kokoro-82M-v1.0-ONNX-timestamped` (Apache-2.0) with a
- * 100% MIT-licensed pure-JS English G2P (`phonemize/en-g2p`, zero GPL / zero
- * eSpeak NG), returning native per-word timestamps derived directly from the
- * ONNX model's `durations` output tensor.
+ * Uses `onnx-community/Kokoro-82M-v1.0-ONNX-timestamped` (Apache-2.0) with 100%
+ * MIT-licensed pure-JS G2P (`phonemize/en-g2p` for English and our rule-based
+ * `kokoro-pt-br-g2p.ts` for Brazilian Portuguese — zero GPL / zero eSpeak NG),
+ * returning native per-word timestamps derived directly from the ONNX model's
+ * `durations` output tensor.
  */
 
 import { KOKORO_MODEL } from '../config.ts';
@@ -18,10 +20,16 @@ export const KOKORO_VOICE_PREFIX = 'kokoro:';
 export interface KokoroVoiceSpec extends TtsVoiceInfo {
   /** Raw filename stem under `voices/<stem>.bin` in the HF repo. */
   fileStem: string;
-  dialect: 'en-US' | 'en-GB';
+  dialect: 'en-US' | 'en-GB' | 'pt-BR';
 }
 
-export const KOKORO_VOICES: readonly KokoroVoiceSpec[] = [
+export const KOKORO_PT_VOICES: readonly KokoroVoiceSpec[] = [
+  { id: 'kokoro:pf_dora', fileStem: 'pf_dora', label: 'Dora (BR F)', gender: 'female', langs: ['pt'], dialect: 'pt-BR' },
+  { id: 'kokoro:pm_alex', fileStem: 'pm_alex', label: 'Alex (BR M)', gender: 'male', langs: ['pt'], dialect: 'pt-BR' },
+  { id: 'kokoro:pm_santa', fileStem: 'pm_santa', label: 'Santa (BR M)', gender: 'male', langs: ['pt'], dialect: 'pt-BR' },
+] as const;
+
+export const KOKORO_EN_VOICES: readonly KokoroVoiceSpec[] = [
   { id: 'kokoro:af_heart', fileStem: 'af_heart', label: 'Heart (US F)', gender: 'female', langs: ['en'], dialect: 'en-US' },
   { id: 'kokoro:af_bella', fileStem: 'af_bella', label: 'Bella (US F)', gender: 'female', langs: ['en'], dialect: 'en-US' },
   { id: 'kokoro:af_sarah', fileStem: 'af_sarah', label: 'Sarah (US F)', gender: 'female', langs: ['en'], dialect: 'en-US' },
@@ -31,15 +39,30 @@ export const KOKORO_VOICES: readonly KokoroVoiceSpec[] = [
   { id: 'kokoro:bm_george', fileStem: 'bm_george', label: 'George (UK M)', gender: 'male', langs: ['en'], dialect: 'en-GB' },
 ] as const;
 
+export const KOKORO_VOICES: readonly KokoroVoiceSpec[] = [
+  ...KOKORO_PT_VOICES,
+  ...KOKORO_EN_VOICES,
+] as const;
+
 export function isKokoroVoice(voiceId: string): boolean {
   return voiceId.startsWith(KOKORO_VOICE_PREFIX);
 }
 
-export function resolveKokoroVoiceSpec(voiceId: string): KokoroVoiceSpec {
+export function isKokoroPtVoice(voiceId: string): boolean {
+  return KOKORO_PT_VOICES.some((v) => v.id === voiceId);
+}
+
+export function isKokoroEnVoice(voiceId: string): boolean {
+  return KOKORO_EN_VOICES.some((v) => v.id === voiceId);
+}
+
+export function resolveKokoroVoiceSpec(voiceId: string, lang?: string): KokoroVoiceSpec {
   const clean = voiceId.startsWith(KOKORO_VOICE_PREFIX)
     ? voiceId
     : `${KOKORO_VOICE_PREFIX}${voiceId}`;
-  return KOKORO_VOICES.find((v) => v.id === clean) ?? KOKORO_VOICES[0]!;
+  const exact = KOKORO_VOICES.find((v) => v.id === clean);
+  if (exact) return exact;
+  return lang === 'pt' ? KOKORO_PT_VOICES[0]! : KOKORO_EN_VOICES[0]!;
 }
 
 export type KokoroWorkerAdapter = SupertonicWorkerAdapter;
@@ -92,7 +115,9 @@ export class KokoroTtsEngine implements TtsEngine {
   }
 
   voices(lang: string): TtsVoiceInfo[] {
-    return lang === 'en' ? [...KOKORO_VOICES] : [];
+    if (lang === 'pt') return [...KOKORO_PT_VOICES];
+    if (lang === 'en') return [...KOKORO_EN_VOICES];
+    return [];
   }
 
   async synthesize(text: string, options: TtsSynthesizeOptions): Promise<TtsSynthesisResult> {
@@ -102,8 +127,13 @@ export class KokoroTtsEngine implements TtsEngine {
     if (!this.adapter) {
       throw new Error('Kokoro worker adapter not initialized');
     }
-    const spec = resolveKokoroVoiceSpec(options.voice);
-    const res = await this.adapter.synthesize(text, 'en', spec.fileStem, 1);
+    const spec = resolveKokoroVoiceSpec(options.voice, options.lang);
+    const res = await this.adapter.synthesize(
+      text,
+      spec.dialect === 'pt-BR' ? 'pt' : 'en',
+      spec.fileStem,
+      1,
+    );
     return {
       pcm: res.pcm,
       sampleRate: res.sampleRate,

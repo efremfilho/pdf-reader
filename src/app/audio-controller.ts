@@ -17,7 +17,13 @@ import { findActiveWordAtTime } from '../core/tts/word-timing.ts';
 import type { ProgressPayload } from '../core/worker-protocol.ts';
 import { ReaderHighlighter } from './highlight.ts';
 
-export type PlaybackStatus = 'idle' | 'loading-model' | 'buffering' | 'playing' | 'paused';
+export type PlaybackStatus =
+  | 'idle'
+  | 'preparing'
+  | 'loading-model'
+  | 'buffering'
+  | 'playing'
+  | 'paused';
 
 export interface PlayerSnapshot {
   status: PlaybackStatus;
@@ -244,6 +250,81 @@ export class SynchronizedAudioPlayer {
     }
 
     await this.playFromIndex(this.currentIndex);
+  }
+
+  /**
+   * Silently loads the active voice model and pre-synthesizes the first sentence
+   * in the background right after a document opens, so clicking Play starts audio
+   * immediately with no second loading screen.
+   */
+  async prewarm(): Promise<void> {
+    if (this.queue.length === 0) return;
+    if (
+      this.status === 'playing' ||
+      this.status === 'buffering' ||
+      this.status === 'loading-model' ||
+      this.status === 'preparing'
+    ) {
+      return;
+    }
+    const targetIdx = this.currentIndex;
+    const item = this.queue[targetIdx];
+    if (!item) return;
+
+    const engineLoaded = this.engine.isLoaded ? this.engine.isLoaded(this.voice) : this.modelLoaded;
+    if (engineLoaded && this.synthQueue.getCached(item.sentenceId)) {
+      return;
+    }
+
+    const token = this.playToken;
+    const targetVoice = this.voice;
+    this.status = 'preparing';
+    this.error = null;
+    this.emitState();
+
+    try {
+      if (!engineLoaded) {
+        const engineLabel = this.engine.displayNameForVoice?.(targetVoice) ?? 'Supertonic 3';
+        await this.engine.load((p: ProgressPayload) => {
+          if (token !== this.playToken) return;
+          if (p.loadedBytes && p.totalBytes) {
+            this.modelDownloadPercent = Math.min(
+              100,
+              Math.round((p.loadedBytes / p.totalBytes) * 100),
+            );
+            const mbLoaded = (p.loadedBytes / 1048576).toFixed(1);
+            const mbTotal = (p.totalBytes / 1048576).toFixed(1);
+            this.modelProgressText = `${engineLabel}: ${mbLoaded} / ${mbTotal} MB`;
+          } else if (p.detail) {
+            this.modelProgressText = `${engineLabel}: ${p.stage} ${p.detail}`;
+          }
+          this.emitState();
+        }, targetVoice);
+        if (token !== this.playToken) return;
+        this.modelLoaded = true;
+        this.modelProgressText = null;
+        this.modelDownloadPercent = null;
+        this.emitState();
+      }
+
+      if (token !== this.playToken) return;
+      const clip = await this.synthQueue.ensureAt(targetIdx);
+      if (token !== this.playToken) return;
+      // Prime object URL and pause lookahead until the user actually presses Play.
+      this.getOrCreateBlobUrl(clip);
+      this.synthQueue.pauseLookahead();
+      this.status = 'idle';
+      this.modelProgressText = null;
+      this.modelDownloadPercent = null;
+      this.emitState();
+    } catch {
+      if (token !== this.playToken) return;
+      // Silent prewarm failure should never interrupt reading; Play will retry with visible error.
+      this.status = 'idle';
+      this.modelProgressText = null;
+      this.modelDownloadPercent = null;
+      this.emitState();
+    }
   }
 
   pause(): void {

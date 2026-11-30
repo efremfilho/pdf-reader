@@ -17,6 +17,7 @@ import { fetchModelArrayBuffer } from '../model-cache.ts';
 import { configureSelfHostedOrtWasm } from '../ort-wasm.ts';
 import { resolveKokoroVoiceSpec } from '../tts/kokoro-engine.ts';
 import { durationsToWordTimings, tokenizeEnglishForKokoro } from '../tts/kokoro-phonemize.ts';
+import { tokenizePtBrForKokoro } from '../tts/kokoro-pt-br-g2p.ts';
 import type { WordTiming } from '../tts/types.ts';
 import type { ExecutionBackend } from '../types.ts';
 import type { TtsWorkerRequest, TtsWorkerResponse } from '../worker-protocol.ts';
@@ -217,11 +218,14 @@ self.onmessage = async (event: MessageEvent<TtsWorkerRequest>) => {
       }
 
       const t0 = performance.now();
-      const voiceSpec = resolveKokoroVoiceSpec(req.voice);
+      const voiceSpec = resolveKokoroVoiceSpec(req.voice, req.lang);
       const voiceData = await loadVoiceStyle(voiceSpec.fileStem);
       const voiceFrames = Math.floor(voiceData.length / 256);
 
-      const chunks = tokenizeEnglishForKokoro(req.text, voiceSpec.dialect);
+      const chunks =
+        voiceSpec.dialect === 'pt-BR'
+          ? tokenizePtBrForKokoro(req.text)
+          : tokenizeEnglishForKokoro(req.text, voiceSpec.dialect);
       const sampleRate = KOKORO_MODEL.sampleRate;
       const gapSamples = Math.round(sampleRate * 0.08); // 80 ms inter-chunk breath pause
 
