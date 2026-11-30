@@ -11,6 +11,93 @@ import type { PdfWorkerRequest, PdfWorkerResponse } from '../worker-protocol.ts'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
+/**
+ * OffscreenCanvas-backed CanvasFactory for `pdfjs-dist` inside a Web Worker
+ * where `globalThis.document` does not exist. Prevents `DOMCanvasFactory` from
+ * crashing with `Cannot read properties of undefined (reading 'createElement')`
+ * on PDFs containing transparency groups, SMasks, tiling patterns, or masked images.
+ */
+class WorkerOffscreenCanvasFactory {
+  private readonly enableHWA: boolean;
+
+  constructor({ enableHWA = false }: { enableHWA?: boolean } = {}) {
+    this.enableHWA = enableHWA;
+  }
+
+  create(width: number, height: number): {
+    canvas: OffscreenCanvas;
+    context: OffscreenCanvasRenderingContext2D | null;
+  } {
+    const w = Math.max(1, Math.ceil(width));
+    const h = Math.max(1, Math.ceil(height));
+    const canvas = new OffscreenCanvas(w, h);
+    const context = canvas.getContext('2d', { willReadFrequently: !this.enableHWA });
+    return { canvas, context };
+  }
+
+  reset(
+    canvasAndContext: { canvas: OffscreenCanvas | null; context: OffscreenCanvasRenderingContext2D | null },
+    width: number,
+    height: number,
+  ): void {
+    if (!canvasAndContext.canvas) return;
+    canvasAndContext.canvas.width = Math.max(1, Math.ceil(width));
+    canvasAndContext.canvas.height = Math.max(1, Math.ceil(height));
+  }
+
+  destroy(canvasAndContext: {
+    canvas: OffscreenCanvas | null;
+    context: OffscreenCanvasRenderingContext2D | null;
+  }): void {
+    if (!canvasAndContext.canvas) return;
+    canvasAndContext.canvas.width = 0;
+    canvasAndContext.canvas.height = 0;
+    canvasAndContext.canvas = null;
+    canvasAndContext.context = null;
+  }
+
+  getNoAlphaContext(canvas: OffscreenCanvas): OffscreenCanvasRenderingContext2D | null {
+    return canvas.getContext('2d', { alpha: false, willReadFrequently: !this.enableHWA });
+  }
+}
+
+/**
+ * DOM-free FilterFactory matching `pdfjs-dist`'s `BaseFilterFactory` contract
+ * so SVG filter/SMask paths never access `document.createElement` in a Worker.
+ */
+class WorkerNoopFilterFactory {
+  addFilter(): string {
+    return 'none';
+  }
+  addHCMFilter(): string {
+    return 'none';
+  }
+  addAlphaFilter(): string {
+    return 'none';
+  }
+  addLuminosityFilter(): string {
+    return 'none';
+  }
+  addKnockoutFilter(): string {
+    return 'none';
+  }
+  addHighlightHCMFilter(): string {
+    return 'none';
+  }
+  addSelectionHCMFilter(): string {
+    return 'none';
+  }
+  addSelectionFilter(): string {
+    return 'none';
+  }
+  createSelectionStyle(): null {
+    return null;
+  }
+  destroy(): void {}
+}
+
+const MAX_RENDER_SIDE_PX = 2048;
+
 interface PdfTextContentItem {
   str: string;
   dir: string;
@@ -76,7 +163,10 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
         data: new Uint8Array(req.pdfBytes),
         useSystemFonts: true,
         disableFontFace: true,
-      }) as unknown as PDFDocumentLoadingTask;
+        isOffscreenCanvasSupported: true,
+        CanvasFactory: WorkerOffscreenCanvasFactory,
+        FilterFactory: WorkerNoopFilterFactory,
+      } as unknown as Parameters<typeof pdfjsLib.getDocument>[0]) as unknown as PDFDocumentLoadingTask;
       const pdf = await loadingTask.promise;
       activeTask = loadingTask;
       activePdf = pdf;
@@ -150,7 +240,11 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
         });
       }
 
-      const renderViewport = page.getViewport({ scale: req.scale });
+      const effectiveScale = Math.min(
+        req.scale,
+        MAX_RENDER_SIDE_PX / Math.max(1, pageWidth, pageHeight),
+      );
+      const renderViewport = page.getViewport({ scale: effectiveScale });
       const imageWidth = Math.max(1, Math.round(renderViewport.width));
       const imageHeight = Math.max(1, Math.round(renderViewport.height));
       const canvas = new OffscreenCanvas(imageWidth, imageHeight);
@@ -221,7 +315,11 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
         const baseViewport = page.getViewport({ scale: 1.0 });
         pageWidth = baseViewport.width;
         pageHeight = baseViewport.height;
-        const renderViewport = page.getViewport({ scale: req.scale });
+        const effectiveScale = Math.min(
+          req.scale,
+          MAX_RENDER_SIDE_PX / Math.max(1, pageWidth, pageHeight),
+        );
+        const renderViewport = page.getViewport({ scale: effectiveScale });
         srcCanvas = new OffscreenCanvas(
           Math.max(1, Math.round(renderViewport.width)),
           Math.max(1, Math.round(renderViewport.height)),
