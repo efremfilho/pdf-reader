@@ -1,8 +1,9 @@
 /**
- * DOM-free 30-second lookahead synthesis queue.
- * Synthesizes one sentence at a time at 1x speed in the background worker,
- * computes silence-trimmed word timings, caches WAV buffers in memory, and
- * cancels/restarts immediately whenever the user jumps or changes voice/lang.
+ * DOM-free streaming lookahead synthesis queue.
+ * Synthesizes sentences ahead of the cursor at 1x speed in the background worker,
+ * computes native or silence-trimmed word timings, keys cache by spoken content
+ * (so incremental page streaming never invalidates or misaligns cached audio),
+ * and re-prioritizes immediately whenever the user jumps or changes voice/lang.
  */
 
 import type { WordSpan } from '../types.ts';
@@ -17,6 +18,7 @@ import {
 export interface SynthesizedClip {
   cacheKey: string;
   sentenceId: string;
+  spokenText: string;
   wavBuffer: ArrayBuffer;
   sampleRate: number;
   durationSec: number;
@@ -32,15 +34,27 @@ export interface SynthesisQueueCallbacks {
   onError?: (err: Error) => void;
 }
 
-const DEFAULT_LOOKAHEAD_SEC = 30;
-const MAX_CACHED_CLIPS = 80;
+const DEFAULT_LOOKAHEAD_SEC = 75;
+const INITIAL_PREBUFFER_SEC = 28;
+const MAX_CACHED_CLIPS = 250;
+
+function hashTextFnv1a(str: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return `${(h >>> 0).toString(36)}_${str.length}`;
+}
 
 export class SynthesisQueue {
   private readonly engine: TtsEngine;
   private readonly lookaheadSec: number;
+  private activeLookaheadSec: number;
   private readonly callbacks: SynthesisQueueCallbacks;
 
   private queue: ReadingQueueItem[] = [];
+  private sentenceById = new Map<string, ReadingQueueItem>();
   private lang = 'en';
   private voice = 'F1';
   private anchorIndex = 0;
@@ -60,22 +74,36 @@ export class SynthesisQueue {
     this.engine = engine;
     this.callbacks = callbacks;
     this.lookaheadSec = lookaheadSec;
+    this.activeLookaheadSec = lookaheadSec;
   }
 
-  makeKey(sentenceId: string, lang = this.lang, voice = this.voice): string {
-    return `${sentenceId}|${lang}|${voice}`;
+  makeContentKey(spokenText: string, lang = this.lang, voice = this.voice): string {
+    return `${lang}|${voice}|${hashTextFnv1a(spokenText)}`;
   }
 
-  getCached(sentenceId: string): SynthesizedClip | undefined {
-    return this.cache.get(this.makeKey(sentenceId));
+  private bindClipToItem(cached: SynthesizedClip, item: ReadingQueueItem): SynthesizedClip {
+    if (cached.sentenceId === item.sentenceId) return cached;
+    return {
+      ...cached,
+      sentenceId: item.sentenceId,
+    };
+  }
+
+  getCached(sentenceId: string, spokenText?: string): SynthesizedClip | undefined {
+    const item = this.sentenceById.get(sentenceId);
+    const text = spokenText ?? item?.spokenText;
+    if (!text) return undefined;
+    const hit = this.cache.get(this.makeContentKey(text));
+    if (!hit) return undefined;
+    return item ? this.bindClipToItem(hit, item) : { ...hit, sentenceId };
   }
 
   getRealDurationsMap(): Map<string, number> {
     const out = new Map<string, number>();
-    const suffix = `|${this.lang}|${this.voice}`;
-    for (const [key, clip] of this.cache) {
-      if (key.endsWith(suffix)) {
-        out.set(clip.sentenceId, clip.durationSec);
+    for (const item of this.queue) {
+      const hit = this.cache.get(this.makeContentKey(item.spokenText));
+      if (hit) {
+        out.set(item.sentenceId, hit.durationSec);
       }
     }
     return out;
@@ -83,6 +111,10 @@ export class SynthesisQueue {
 
   setQueue(queue: ReadingQueueItem[], lang: string, voice: string): void {
     this.queue = queue;
+    this.sentenceById.clear();
+    for (const item of queue) {
+      this.sentenceById.set(item.sentenceId, item);
+    }
     const voiceOrLangChanged = lang !== this.lang || voice !== this.voice;
     this.lang = lang;
     this.voice = voice;
@@ -96,8 +128,7 @@ export class SynthesisQueue {
   }
 
   /**
-   * Moves the lookahead anchor to `index`, cancelling any pending lookahead work
-   * so synthesis immediately prioritizes the new position and buffers ~30s ahead.
+   * Moves the lookahead anchor to `index` with full playback lookahead (~75s).
    */
   focusAt(index: number): void {
     const clamped = Math.max(0, Math.min(Math.max(0, this.queue.length - 1), index));
@@ -105,6 +136,19 @@ export class SynthesisQueue {
       this.anchorIndex = clamped;
       this.generation++;
     }
+    this.activeLookaheadSec = this.lookaheadSec;
+    this.running = true;
+    this.kickPump();
+  }
+
+  /**
+   * Gently streams the first ~28 seconds of audio in the background right after
+   * a document opens so the initial sentences are ready before Play is pressed.
+   */
+  startInitialPrebuffer(index = 0): void {
+    const clamped = Math.max(0, Math.min(Math.max(0, this.queue.length - 1), index));
+    this.anchorIndex = clamped;
+    this.activeLookaheadSec = Math.min(this.lookaheadSec, INITIAL_PREBUFFER_SEC);
     this.running = true;
     this.kickPump();
   }
@@ -118,6 +162,7 @@ export class SynthesisQueue {
     this.running = false;
     this.generation++;
     this.priorityKey = null;
+    this.sentenceById.clear();
     this.rejectAllWaiters(new Error('Synthesis queue cleared'));
     for (const key of this.cache.keys()) {
       this.callbacks.onEvict?.(key);
@@ -125,19 +170,15 @@ export class SynthesisQueue {
     this.cache.clear();
   }
 
-  /**
-   * Ensures the clip at `queueIndex` is synthesized and returns it immediately
-   * if cached, otherwise prioritizes it next in the single-worker synthesis loop.
-   */
   ensureAt(queueIndex: number): Promise<SynthesizedClip> {
     const item = this.queue[queueIndex];
     if (!item) {
       return Promise.reject(new Error(`Queue index ${queueIndex} out of range`));
     }
-    const key = this.makeKey(item.sentenceId);
+    const key = this.makeContentKey(item.spokenText);
     const hit = this.cache.get(key);
     if (hit) {
-      return Promise.resolve(hit);
+      return Promise.resolve(this.bindClipToItem(hit, item));
     }
 
     this.anchorIndex = queueIndex;
@@ -146,7 +187,10 @@ export class SynthesisQueue {
 
     const promise = new Promise<SynthesizedClip>((resolve, reject) => {
       const list = this.waiters.get(key) ?? [];
-      list.push({ resolve, reject });
+      list.push({
+        resolve: (clip) => resolve(this.bindClipToItem(clip, item)),
+        reject,
+      });
       this.waiters.set(key, list);
     });
 
@@ -174,11 +218,10 @@ export class SynthesisQueue {
   private pickNextIndex(): number {
     if (this.queue.length === 0) return -1;
 
-    // 1. Honor explicit waiting item first.
     if (this.priorityKey) {
       for (let i = 0; i < this.queue.length; i++) {
         const it = this.queue[i]!;
-        if (this.makeKey(it.sentenceId) === this.priorityKey) {
+        if (this.makeContentKey(it.spokenText) === this.priorityKey) {
           if (!this.cache.has(this.priorityKey)) return i;
           this.priorityKey = null;
           break;
@@ -186,15 +229,14 @@ export class SynthesisQueue {
       }
     }
 
-    // 2. Scan forward from anchorIndex until we have >= lookaheadSec buffered ahead.
     let bufferedAhead = 0;
     for (let i = this.anchorIndex; i < this.queue.length; i++) {
       const item = this.queue[i]!;
-      const key = this.makeKey(item.sentenceId);
+      const key = this.makeContentKey(item.spokenText);
       const cached = this.cache.get(key);
       if (cached) {
         bufferedAhead += cached.durationSec;
-        if (bufferedAhead >= this.lookaheadSec) return -1;
+        if (bufferedAhead >= this.activeLookaheadSec) return -1;
       } else {
         return i;
       }
@@ -204,12 +246,11 @@ export class SynthesisQueue {
 
   private evictStaleIfNeeded(): void {
     if (this.cache.size <= MAX_CACHED_CLIPS) return;
-    // Protect items near [anchorIndex - 3 .. anchorIndex + 30].
     const protectedKeys = new Set<string>();
-    const start = Math.max(0, this.anchorIndex - 3);
-    const end = Math.min(this.queue.length - 1, this.anchorIndex + 30);
+    const start = Math.max(0, this.anchorIndex - 5);
+    const end = Math.min(this.queue.length - 1, this.anchorIndex + 60);
     for (let i = start; i <= end; i++) {
-      protectedKeys.add(this.makeKey(this.queue[i]!.sentenceId));
+      protectedKeys.add(this.makeContentKey(this.queue[i]!.spokenText));
     }
 
     for (const key of this.cache.keys()) {
@@ -228,7 +269,7 @@ export class SynthesisQueue {
       const item = this.queue[targetIdx]!;
       const lang = this.lang;
       const voice = this.voice;
-      const key = this.makeKey(item.sentenceId, lang, voice);
+      const key = this.makeContentKey(item.spokenText, lang, voice);
       const genAtStart = this.generation;
 
       try {
@@ -254,6 +295,7 @@ export class SynthesisQueue {
         const clip: SynthesizedClip = {
           cacheKey: key,
           sentenceId: item.sentenceId,
+          spokenText: item.spokenText,
           wavBuffer,
           sampleRate: result.sampleRate,
           durationSec: result.durationSec,
@@ -276,12 +318,10 @@ export class SynthesisQueue {
           this.priorityKey = null;
         }
 
-        // Notify listeners only if still relevant to current queue/voice.
         if (lang === this.lang && voice === this.voice) {
           this.callbacks.onClipReady?.(clip, targetIdx);
         }
 
-        // If generation changed while synthesizing (user jumped), loop immediately picks new anchor.
         if (genAtStart !== this.generation && !this.running) {
           return;
         }

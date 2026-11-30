@@ -14,6 +14,7 @@ import { computePlaybackProgressTimes } from '../core/tts/reading-queue.ts';
 import { SynthesisQueue, type SynthesizedClip } from '../core/tts/synthesis-queue.ts';
 import type { ReadingQueueItem, TtsEngine } from '../core/tts/types.ts';
 import { findActiveWordAtTime } from '../core/tts/word-timing.ts';
+import { encodeMonoWav } from '../core/wav.ts';
 import type { ProgressPayload } from '../core/worker-protocol.ts';
 import { ReaderHighlighter } from './highlight.ts';
 
@@ -49,6 +50,8 @@ export interface AudioPlayerCallbacks {
 
 function applyPlaybackRate(audio: HTMLAudioElement, speed: number): void {
   const clamped = Math.max(0.5, Math.min(4.0, speed));
+  audio.muted = false;
+  audio.volume = 1.0;
   audio.defaultPlaybackRate = clamped;
   audio.playbackRate = clamped;
   // Standard + vendor-prefixed pitch preservation flags.
@@ -92,7 +95,9 @@ export class SynchronizedAudioPlayer {
   private error: string | null = null;
 
   private blobUrls = new Map<string, string>();
+  private unlockBlobUrl: string | null = null;
   private modelLoaded = false;
+  private gestureUnlocked = false;
 
   constructor(engine: TtsEngine, callbacks: AudioPlayerCallbacks) {
     this.engine = engine;
@@ -144,12 +149,42 @@ export class SynchronizedAudioPlayer {
     return this.activeSlot === 'A' ? this.audioB : this.audioA;
   }
 
+  private unlockAudioElementsSync(): void {
+    if (this.gestureUnlocked) return;
+    this.gestureUnlocked = true;
+    try {
+      if (!this.unlockBlobUrl) {
+        const silentWav = encodeMonoWav(new Float32Array(80), 8000);
+        this.unlockBlobUrl = URL.createObjectURL(new Blob([silentWav], { type: 'audio/wav' }));
+      }
+      const unlockUrl = this.unlockBlobUrl;
+      for (const el of [this.audioA, this.audioB]) {
+        el.muted = false;
+        el.volume = 1.0;
+        if (!el.src) {
+          el.src = unlockUrl;
+          const p = el.play();
+          if (p && typeof p.then === 'function') {
+            p.then(() => {
+              if (el.src === unlockUrl) {
+                el.pause();
+                el.currentTime = 0;
+              }
+            }).catch(() => {});
+          }
+        }
+      }
+    } catch {
+      // ignore headless / non-browser audio unlock errors
+    }
+  }
+
   getEngine(): TtsEngine {
     return this.engine;
   }
 
-  getCachedClip(sentenceId: string): SynthesizedClip | undefined {
-    return this.synthQueue.getCached(sentenceId);
+  getCachedClip(sentenceId: string, spokenText?: string): SynthesizedClip | undefined {
+    return this.synthQueue.getCached(sentenceId, spokenText);
   }
 
   setAutoScroll(enabled: boolean): void {
@@ -167,7 +202,9 @@ export class SynchronizedAudioPlayer {
   }
 
   setQueue(queue: ReadingQueueItem[], lang: string, voice: string): void {
-    const prevSentenceId = this.queue[this.currentIndex]?.sentenceId ?? null;
+    const prevItem = this.queue[this.currentIndex];
+    const prevSentenceId = prevItem?.sentenceId ?? null;
+    const prevSpokenText = prevItem?.spokenText ?? null;
     const voiceOrLangChanged = lang !== this.lang || voice !== this.voice;
     const wasPlaying = this.status === 'playing' || this.status === 'buffering';
 
@@ -181,11 +218,14 @@ export class SynchronizedAudioPlayer {
       return;
     }
 
-    // Try to preserve reading position by sentenceId when incremental pages arrive or skip toggles change.
+    // Preserve reading position by sentenceId (or spokenText if a cross-page paragraph merged).
     if (prevSentenceId) {
       const sameIdx = queue.findIndex((q) => q.sentenceId === prevSentenceId);
       if (sameIdx >= 0) {
         this.currentIndex = sameIdx;
+      } else if (prevSpokenText) {
+        const textIdx = queue.findIndex((q) => q.spokenText === prevSpokenText);
+        this.currentIndex = textIdx >= 0 ? textIdx : Math.min(this.currentIndex, queue.length - 1);
       } else {
         this.currentIndex = Math.min(this.currentIndex, queue.length - 1);
       }
@@ -231,6 +271,8 @@ export class SynchronizedAudioPlayer {
       this.pause();
       return;
     }
+
+    this.unlockAudioElementsSync();
 
     if (this.status === 'paused' && this.activeClip && this.activeAudio.src) {
       this.error = null;
@@ -312,9 +354,9 @@ export class SynchronizedAudioPlayer {
       if (token !== this.playToken) return;
       const clip = await this.synthQueue.ensureAt(targetIdx);
       if (token !== this.playToken) return;
-      // Prime object URL and pause lookahead until the user actually presses Play.
+      // Prime object URL for sentence 1 AND continue streaming ~28s of initial audio in the background!
       this.getOrCreateBlobUrl(clip);
-      this.synthQueue.pauseLookahead();
+      this.synthQueue.startInitialPrebuffer(targetIdx);
       this.status = 'idle';
       this.modelProgressText = null;
       this.modelDownloadPercent = null;
@@ -371,6 +413,7 @@ export class SynchronizedAudioPlayer {
 
   async playFromIndex(index: number): Promise<void> {
     if (this.queue.length === 0) return;
+    this.unlockAudioElementsSync();
     const clamped = Math.max(0, Math.min(this.queue.length - 1, index));
     const token = ++this.playToken;
 
@@ -635,6 +678,10 @@ export class SynchronizedAudioPlayer {
 
   dispose(): void {
     this.clearDocumentAudio();
+    if (this.unlockBlobUrl) {
+      URL.revokeObjectURL(this.unlockBlobUrl);
+      this.unlockBlobUrl = null;
+    }
     this.engine.dispose();
   }
 

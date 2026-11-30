@@ -3,10 +3,47 @@
  * Used for in-browser playback clips, Int16 PCM extraction, and streaming WAV fallback.
  */
 
+export interface PcmHealthReport {
+  finiteRatio: number;
+  peakAbs: number;
+  rms: number;
+  isHealthy: boolean;
+}
+
+/**
+ * Validates synthesized Float32 PCM to catch WebGPU fp16 NaN/Inf corruption,
+ * exploded ConvTranspose outputs, or dead-silent buffers before WAV encoding.
+ */
+export function analyzePcmHealth(pcm: Float32Array, expectNonSilent = true): PcmHealthReport {
+  if (pcm.length === 0) {
+    return { finiteRatio: 1, peakAbs: 0, rms: 0, isHealthy: !expectNonSilent };
+  }
+  let finiteCount = 0;
+  let peakAbs = 0;
+  let sumSq = 0;
+  for (let i = 0; i < pcm.length; i++) {
+    const v = pcm[i]!;
+    if (Number.isFinite(v)) {
+      finiteCount++;
+      const a = Math.abs(v);
+      if (a > peakAbs) peakAbs = a;
+      sumSq += v * v;
+    }
+  }
+  const finiteRatio = finiteCount / pcm.length;
+  const rms = finiteCount > 0 ? Math.sqrt(sumSq / finiteCount) : 0;
+  const isHealthy =
+    finiteRatio >= 0.999 &&
+    peakAbs < 50 &&
+    (!expectNonSilent || rms > 1e-5);
+  return { finiteRatio, peakAbs, rms, isHealthy };
+}
+
 export function float32ToInt16(pcm: Float32Array): Int16Array {
   const out = new Int16Array(pcm.length);
   for (let i = 0; i < pcm.length; i++) {
-    const s = Math.max(-1, Math.min(1, pcm[i]!));
+    const raw = pcm[i]!;
+    const s = Number.isFinite(raw) ? Math.max(-1, Math.min(1, raw)) : 0;
     out[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
   }
   return out;

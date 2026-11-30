@@ -135,6 +135,9 @@ a:focus-visible,
 }
 
 .status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 0.72rem;
   padding: 2px 8px;
   border-radius: 999px;
@@ -142,6 +145,29 @@ a:focus-visible,
   border: 1px solid var(--border);
   color: var(--muted);
   white-space: nowrap;
+}
+
+.status-chip-streaming {
+  background: var(--info-bg);
+  color: var(--info-text);
+  border-color: var(--accent);
+}
+
+.streaming-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: stream-blink 1.1s ease-in-out infinite;
+}
+
+@keyframes stream-blink {
+  0%, 100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 
 .segmented {
@@ -1034,10 +1060,49 @@ button:disabled {
   gap: 8px;
 }
 
-.player-scrubber {
+.scrubber-wrap {
+  position: relative;
   flex: 1;
-  accent-color: var(--accent);
   min-width: 0;
+  display: flex;
+  align-items: center;
+  height: 20px;
+}
+
+.scrubber-buffer-track {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.scrubber-buffer-fill {
+  height: 100%;
+  background: rgba(59, 130, 246, 0.32);
+  transition: width 220ms ease-out;
+}
+
+.player-scrubber {
+  position: relative;
+  width: 100%;
+  margin: 0;
+  accent-color: var(--accent);
+  background: transparent;
+  min-width: 0;
+}
+
+.buffer-pill {
+  font-size: 0.68rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--info-bg);
+  color: var(--info-text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .time-label {

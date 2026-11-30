@@ -1,10 +1,26 @@
 import { describe, expect, it } from 'vitest';
-import { encodeMonoWav, float32ToInt16 } from '../../src/core/wav.ts';
+import { analyzePcmHealth, encodeMonoWav, float32ToInt16 } from '../../src/core/wav.ts';
 
-describe('wav encoder', () => {
-  it('clamps float32 PCM samples cleanly to int16 bounds', () => {
-    const out = float32ToInt16(new Float32Array([-1.5, -1, 0, 1, 1.5]));
-    expect(Array.from(out)).toEqual([-32768, -32768, 0, 32767, 32767]);
+describe('wav encoder & PCM health validation', () => {
+  it('clamps float32 PCM samples and sanitizes NaN/Infinity cleanly', () => {
+    const out = float32ToInt16(
+      new Float32Array([-1.5, -1, 0, 1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]),
+    );
+    expect(Array.from(out)).toEqual([-32768, -32768, 0, 32767, 32767, 0, 0]);
+  });
+
+  it('detects WebGPU fp16 NaN corruption, silence, and exploded ConvTranspose peaks', () => {
+    const clean = new Float32Array([0.1, -0.15, 0.25, -0.2]);
+    expect(analyzePcmHealth(clean, true).isHealthy).toBe(true);
+
+    const nanCorrupted = new Float32Array([Number.NaN, Number.NaN, Number.NaN]);
+    expect(analyzePcmHealth(nanCorrupted, true).isHealthy).toBe(false);
+
+    const deadSilent = new Float32Array(1000);
+    expect(analyzePcmHealth(deadSilent, true).isHealthy).toBe(false);
+
+    const exploded = new Float32Array([0.1, 300_000, -250_000]);
+    expect(analyzePcmHealth(exploded, true).isHealthy).toBe(false);
   });
 
   it('writes a valid 16-bit mono RIFF/WAVE header', () => {

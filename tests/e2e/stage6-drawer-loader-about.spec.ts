@@ -117,11 +117,13 @@ test('Side drawer, mobile docked PlayerBar, centered scan-to-audio loader, About
   await expect(page.getByTestId('reader-view')).toBeVisible();
   await expect(page.getByTestId('player-bar')).toBeVisible();
 
-  // 7) Drawer document buttons are now enabled.
+  // 7) Drawer document buttons and audio export range selector are now enabled.
   await page.getByTestId('menu-toggle').click();
   await expect(page.getByTestId('tab-layout')).toBeEnabled();
   await expect(page.getByTestId('copy-markdown')).toBeEnabled();
   await expect(page.getByTestId('download-md')).toBeEnabled();
+  await expect(page.getByTestId('export-scope-select')).toBeEnabled();
+  await page.getByTestId('export-scope-select').selectOption('page');
   await expect(page.getByTestId('download-audio')).toBeEnabled();
 
   await context.close();

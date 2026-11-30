@@ -68,6 +68,14 @@ export function PlayerBar({
   const isBusy = state.status === 'loading-model' || state.status === 'buffering';
   const isPlaying = state.status === 'playing';
   const disabled = state.totalSentences === 0;
+  const playPct =
+    state.totalSentences > 1
+      ? Math.min(100, (state.currentIndex / (state.totalSentences - 1)) * 100)
+      : 0;
+  const bufferedPct =
+    state.totalSentences > 0
+      ? Math.min(100, ((state.currentIndex + state.bufferedCount) / state.totalSentences) * 100)
+      : 0;
 
   return (
     <div
@@ -234,17 +242,25 @@ export function PlayerBar({
           <span className="time-label" data-testid="time-elapsed">
             {formatClock(state.elapsedSec)}
           </span>
-          <input
-            type="range"
-            className="player-scrubber"
-            aria-label={messages.readingProgressAria}
-            min={0}
-            max={Math.max(0, state.totalSentences - 1)}
-            value={Math.min(state.currentIndex, Math.max(0, state.totalSentences - 1))}
-            disabled={disabled}
-            data-testid="player-scrubber"
-            onChange={(e) => onSeekIndex(Number(e.target.value))}
-          />
+          <div className="scrubber-wrap">
+            <div className="scrubber-buffer-track" aria-hidden="true">
+              <div
+                className="scrubber-buffer-fill"
+                style={{ width: `${Math.max(playPct, bufferedPct)}%` }}
+              />
+            </div>
+            <input
+              type="range"
+              className="player-scrubber"
+              aria-label={messages.readingProgressAria}
+              min={0}
+              max={Math.max(0, state.totalSentences - 1)}
+              value={Math.min(state.currentIndex, Math.max(0, state.totalSentences - 1))}
+              disabled={disabled}
+              data-testid="player-scrubber"
+              onChange={(e) => onSeekIndex(Number(e.target.value))}
+            />
+          </div>
           <span className="time-label" data-testid="time-remaining">
             -{formatClock(state.remainingSec)}
           </span>
@@ -295,6 +311,11 @@ export function PlayerBar({
                 ? messages.sentenceCounter(state.currentIndex + 1, state.totalSentences)
                 : '0 / 0'}
             </span>
+            {state.bufferedCount > 0 && (
+              <span className="buffer-pill" data-testid="audio-buffer-pill">
+                {messages.bufferedAheadBadge(state.bufferedCount)}
+              </span>
+            )}
           </div>
 
           <div className="player-right">

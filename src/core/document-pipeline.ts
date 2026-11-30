@@ -77,6 +77,7 @@ export async function runIncrementalDocumentPipeline(
   };
 
   try {
+    let lastEmitTime = 0;
     for (let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
@@ -104,19 +105,31 @@ export async function runIncrementalDocumentPipeline(
       // Free the heavy uncompressed RGBA buffer once layout detection and cropping are complete.
       extracted.rgba = undefined;
 
-      latestDoc = await assembleDocument(
-        pages,
-        regionsPerPage,
-        pageCount,
-        analyzer.id,
-        cropper,
-      );
-      callbacks.onPageReady(latestDoc);
+      const scannedStop =
+        pages.reduce((sum, p) => sum + p.textItems.reduce((s, it) => s + it.text.trim().length, 0), 0) < 20 &&
+        pageNumber >= Math.min(pageCount, 3);
 
-      // If page 1 (and all pages in a 1-page PDF) already look scanned, keep scanning up to page 3
-      // before concluding, in case page 1 is an image-only cover page.
-      if (latestDoc.isScanned && pageNumber >= Math.min(pageCount, 3)) {
-        break;
+      const now = performance.now();
+      const shouldEmit =
+        pageNumber <= 2 ||
+        pageNumber === pageCount ||
+        scannedStop ||
+        now - lastEmitTime >= 500;
+
+      if (shouldEmit) {
+        latestDoc = await assembleDocument(
+          pages,
+          regionsPerPage,
+          pageCount,
+          analyzer.id,
+          cropper,
+        );
+        lastEmitTime = performance.now();
+        callbacks.onPageReady(latestDoc);
+
+        if (latestDoc.isScanned && pageNumber >= Math.min(pageCount, 3)) {
+          break;
+        }
       }
     }
   } finally {

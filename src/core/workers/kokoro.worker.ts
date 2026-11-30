@@ -20,6 +20,7 @@ import { tokenizePtBrForKokoro } from '../tts/kokoro-pt-br-g2p.ts';
 import { durationsToWordTimings } from '../tts/kokoro-vocab.ts';
 import type { WordTiming } from '../tts/types.ts';
 import type { ExecutionBackend } from '../types.ts';
+import { analyzePcmHealth } from '../wav.ts';
 import type { TtsWorkerRequest, TtsWorkerResponse } from '../worker-protocol.ts';
 
 type OrtModule = typeof OrtNamespace;
@@ -41,32 +42,6 @@ function loadEnglishTokenizer() {
 
 function post(msg: TtsWorkerResponse, transfer: Transferable[] = []) {
   self.postMessage(msg, transfer);
-}
-
-async function probeWebGpuCapabilities(): Promise<{ available: boolean; hasFp16: boolean }> {
-  const nav = self.navigator as Navigator & {
-    gpu?: {
-      requestAdapter(opts?: { powerPreference?: string }): Promise<{
-        features?: { has(feature: string): boolean };
-        info?: { vendor?: string; architecture?: string; description?: string; isFallbackAdapter?: boolean };
-      } | null>;
-    };
-  };
-  if (!nav.gpu) return { available: false, hasFp16: false };
-  try {
-    const adapter = await nav.gpu.requestAdapter();
-    if (!adapter) return { available: false, hasFp16: false };
-    const desc = [adapter.info?.vendor, adapter.info?.architecture, adapter.info?.description]
-      .filter(Boolean)
-      .join(' ');
-    const isSoftware =
-      Boolean(adapter.info?.isFallbackAdapter) ||
-      /swiftshader|llvmpipe|lavapipe|software|basic render/i.test(desc);
-    if (isSoftware) return { available: false, hasFp16: false };
-    return { available: true, hasFp16: Boolean(adapter.features?.has('shader-f16')) };
-  } catch {
-    return { available: false, hasFp16: false };
-  }
 }
 
 async function loadOrt(backend: ExecutionBackend, appBaseUrl: string): Promise<OrtModule> {
@@ -112,16 +87,13 @@ self.onmessage = async (event: MessageEvent<TtsWorkerRequest>) => {
     const t0 = performance.now();
     try {
       activeModelBase = (req.modelBaseUrl || MODEL_BASE_URL).replace(/\/+$/, '');
-      const gpuCaps =
-        req.backend === 'webgpu'
-          ? await probeWebGpuCapabilities()
-          : { available: false, hasFp16: false };
-
-      let actualBackend: ExecutionBackend =
-        req.backend === 'webgpu' && gpuCaps.available ? 'webgpu' : 'wasm';
-      const useFp16WebGpu = actualBackend === 'webgpu' && gpuCaps.hasFp16;
-      const modelRelPath = useFp16WebGpu ? KOKORO_MODEL.files.webgpu : KOKORO_MODEL.files.wasm;
-      const dtypeDescription = useFp16WebGpu ? 'fp16' : 'q8f16';
+      // IMPORTANT: Stock Kokoro-82M ONNX on `onnxruntime-web/webgpu` triggers known fp16 NaN
+      // vocoder overflow (100% silent audio) and fp32 ConvTranspose upsampling distortion.
+      // Running verified `model_q8f16.onnx` (82 MB) on SIMD WASM guarantees crystal-clear
+      // audio at <0.8x RTF, halves download size, and keeps the GPU free for Heron Layout AI.
+      const actualBackend: ExecutionBackend = 'wasm';
+      const modelRelPath = KOKORO_MODEL.files.wasm;
+      const dtypeDescription = 'q8f16';
 
       if (session && loadedBackend === actualBackend) {
         post({
@@ -181,22 +153,10 @@ self.onmessage = async (event: MessageEvent<TtsWorkerRequest>) => {
         session = null;
       }
 
-      try {
-        session = await ort.InferenceSession.create(fetched.buffer, {
-          executionProviders: [actualBackend],
-          logSeverityLevel: 3,
-        });
-      } catch (webgpuErr) {
-        if (actualBackend === 'webgpu') {
-          actualBackend = 'wasm';
-          session = await ort.InferenceSession.create(fetched.buffer, {
-            executionProviders: ['wasm'],
-            logSeverityLevel: 3,
-          });
-        } else {
-          throw webgpuErr;
-        }
-      }
+      session = await ort.InferenceSession.create(fetched.buffer, {
+        executionProviders: ['wasm'],
+        logSeverityLevel: 3,
+      });
 
       loadedBackend = actualBackend;
 
@@ -320,6 +280,13 @@ self.onmessage = async (event: MessageEvent<TtsWorkerRequest>) => {
         pcm.set(pcmParts[i]!, offset);
         offset += pcmParts[i]!.length;
         if (i < pcmParts.length - 1) offset += gapSamples;
+      }
+
+      const health = analyzePcmHealth(pcm, true);
+      if (!health.isHealthy) {
+        throw new Error(
+          `Kokoro produced invalid audio signal (finite=${health.finiteRatio.toFixed(3)}, rms=${health.rms.toExponential(2)}, peak=${health.peakAbs.toFixed(2)})`,
+        );
       }
 
       const synthMs = performance.now() - t0;

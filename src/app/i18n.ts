@@ -46,8 +46,17 @@ const MESSAGES = {
     copiedMarkdown: 'Copied!',
     downloadMarkdown: 'Download .md',
     downloadAudio: 'Download audio',
-    exportingAudio: (cur: number, total: number, fmt: string) =>
-      `Exporting ${fmt.toUpperCase()} (${cur}/${total})…`,
+    exportScopeLabel: 'Audio export range',
+    exportScopeAll: 'Full document',
+    exportScopePage: (page: number) => `Current page (p. ${page})`,
+    exportScopeFromHere: 'From current sentence onward',
+    exportingAudio: (cur: number, total: number, fmt: string, audioSec?: number, etaSec?: number) => {
+      const pct = total > 0 ? Math.round((cur / total) * 100) : 0;
+      const mins = audioSec ? `${Math.floor(audioSec / 60)}:${Math.round(audioSec % 60).toString().padStart(2, '0')} audio` : '';
+      const eta = etaSec ? `~${etaSec}s left` : '';
+      const extra = [mins, eta].filter(Boolean).join(' · ');
+      return `Exporting ${fmt.toUpperCase()} (${pct}%${extra ? ` · ${extra}` : ''})…`;
+    },
     exportingAudioFinalizing: (fmt: string) => `Finalizing ${fmt.toUpperCase()}…`,
     exportAudioDone: (fmt: string, sec: number) =>
       `Audio exported (${fmt.toUpperCase()}, ${sec.toFixed(1)} s).`,
@@ -62,6 +71,9 @@ const MESSAGES = {
     fontSizeLabel: 'Font size',
     languageLabel: 'Interface language',
     processingPages: (done: number, total: number) => `Scanning page ${done} of ${total}…`,
+    streamingPagesChip: (done: number, total: number, lang: string) =>
+      `Streaming ${done}/${total} · ${lang.toUpperCase()}`,
+    bufferedAheadBadge: (count: number) => `${count} ready`,
     readyPages: (total: number, lang: string, analyzer: string) =>
       `${total} ${total === 1 ? 'page' : 'pages'} · ${lang.toUpperCase()} · ${analyzer}`,
     scannedTitle: 'Scanned PDF detected',
@@ -249,8 +261,17 @@ const MESSAGES = {
     copiedMarkdown: 'Copiado!',
     downloadMarkdown: 'Baixar .md',
     downloadAudio: 'Baixar áudio',
-    exportingAudio: (cur: number, total: number, fmt: string) =>
-      `Exportando ${fmt.toUpperCase()} (${cur}/${total})…`,
+    exportScopeLabel: 'Trecho do áudio',
+    exportScopeAll: 'Documento completo',
+    exportScopePage: (page: number) => `Página atual (pág. ${page})`,
+    exportScopeFromHere: 'Da frase atual até o fim',
+    exportingAudio: (cur: number, total: number, fmt: string, audioSec?: number, etaSec?: number) => {
+      const pct = total > 0 ? Math.round((cur / total) * 100) : 0;
+      const mins = audioSec ? `${Math.floor(audioSec / 60)}:${Math.round(audioSec % 60).toString().padStart(2, '0')} gerados` : '';
+      const eta = etaSec ? `~${etaSec}s restantes` : '';
+      const extra = [mins, eta].filter(Boolean).join(' · ');
+      return `Exportando ${fmt.toUpperCase()} (${pct}%${extra ? ` · ${extra}` : ''})…`;
+    },
     exportingAudioFinalizing: (fmt: string) => `Finalizando ${fmt.toUpperCase()}…`,
     exportAudioDone: (fmt: string, sec: number) =>
       `Áudio exportado (${fmt.toUpperCase()}, ${sec.toFixed(1)} s).`,
@@ -265,6 +286,9 @@ const MESSAGES = {
     fontSizeLabel: 'Tamanho da fonte',
     languageLabel: 'Idioma da interface',
     processingPages: (done: number, total: number) => `Escaneando página ${done} de ${total}…`,
+    streamingPagesChip: (done: number, total: number, lang: string) =>
+      `Streaming ${done}/${total} · ${lang.toUpperCase()}`,
+    bufferedAheadBadge: (count: number) => `${count} prontas`,
     readyPages: (total: number, lang: string, analyzer: string) =>
       `${total} ${total === 1 ? 'página' : 'páginas'} · ${lang.toUpperCase()} · ${analyzer}`,
     scannedTitle: 'PDF escaneado detectado',

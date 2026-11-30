@@ -6,6 +6,8 @@ import { InfoTooltip } from './InfoTooltip.tsx';
 
 type ActiveView = 'reader' | 'layout' | 'about';
 
+export type AudioExportScope = 'all' | 'page' | 'from-current';
+
 interface SidebarDrawerProps {
   open: boolean;
   onClose: () => void;
@@ -14,6 +16,8 @@ interface SidebarDrawerProps {
   isScannedDoc: boolean;
   isExportingAudio: boolean;
   hasReadingQueue: boolean;
+  exportScope: AudioExportScope;
+  currentPageNumber: number;
   view: ActiveView;
   copied: boolean;
   analyzerMode: LayoutAnalyzerMode;
@@ -29,6 +33,7 @@ interface SidebarDrawerProps {
   onOpenAbout: (section?: AboutSectionId) => void;
   onCopyMarkdown: () => void;
   onDownloadMarkdown: () => void;
+  onExportScopeChange: (scope: AudioExportScope) => void;
   onDownloadAudio: () => void;
   onCloseDocument: () => void;
   onAnalyzerChange: (mode: LayoutAnalyzerMode) => void;
@@ -48,6 +53,8 @@ export function SidebarDrawer({
   isScannedDoc,
   isExportingAudio,
   hasReadingQueue,
+  exportScope,
+  currentPageNumber,
   view,
   copied,
   analyzerMode,
@@ -63,6 +70,7 @@ export function SidebarDrawer({
   onOpenAbout,
   onCopyMarkdown,
   onDownloadMarkdown,
+  onExportScopeChange,
   onDownloadAudio,
   onCloseDocument,
   onAnalyzerChange,
@@ -199,6 +207,23 @@ export function SidebarDrawer({
                 >
                   {messages.downloadMarkdown}
                 </button>
+
+                <div className="drawer-field drawer-export-scope">
+                  <label className="drawer-field-label" htmlFor="drawer-export-scope-select">
+                    <span>{messages.exportScopeLabel}</span>
+                  </label>
+                  <select
+                    id="drawer-export-scope-select"
+                    data-testid="export-scope-select"
+                    disabled={exportAudioDisabled}
+                    value={exportScope}
+                    onChange={(e) => onExportScopeChange(e.target.value as AudioExportScope)}
+                  >
+                    <option value="all">{messages.exportScopeAll}</option>
+                    <option value="page">{messages.exportScopePage(currentPageNumber)}</option>
+                    <option value="from-current">{messages.exportScopeFromHere}</option>
+                  </select>
+                </div>
 
                 <button
                   type="button"

@@ -519,8 +519,23 @@ export async function assembleDocument(
   ).sort((a, b) => b - a);
 
   // 7. Convert populated entries to Block[], split multi-bullet text regions, and merge split paragraphs.
+  // Block IDs are anchored to (pageIndex, y0, x0) so streaming pages 2..N and dropping repeating
+  // margin headers never renumbers or shifts existing block/sentence IDs on earlier pages.
   const blocks: Block[] = [];
-  let blockCounter = 0;
+  const usedBlockIds = new Set<string>();
+
+  const makeStableBlockId = (pageIndex: number, kind: string, bbox: BBox): string => {
+    const base = `p${pageIndex}-${kind}-${Math.round(bbox.y0)}-${Math.round(bbox.x0)}`;
+    if (!usedBlockIds.has(base)) {
+      usedBlockIds.add(base);
+      return base;
+    }
+    let suffix = 2;
+    while (usedBlockIds.has(`${base}-${suffix}`)) suffix++;
+    const unique = `${base}-${suffix}`;
+    usedBlockIds.add(unique);
+    return unique;
+  };
 
   const pushEntryAsBlocks = async (entry: PopulatedRegion) => {
     const page = pages.find((p) => p.pageIndex === entry.pageIndex);
@@ -544,7 +559,7 @@ export async function assembleDocument(
           const text = dehyphenateLines(bg.textLines).replace(BULLET_LINE_RE, '').trim();
           if (!text) continue;
           blocks.push({
-            id: `b${blockCounter++}`,
+            id: makeStableBlockId(entry.pageIndex, 'li', bg.bbox),
             type: 'list_item',
             pageIndex: entry.pageIndex,
             bbox: bg.bbox,
@@ -589,7 +604,7 @@ export async function assembleDocument(
           : entry.text;
 
     blocks.push({
-      id: `b${blockCounter++}`,
+      id: makeStableBlockId(entry.pageIndex, type, entry.region.bbox),
       type,
       level,
       pageIndex: entry.pageIndex,
@@ -607,7 +622,7 @@ export async function assembleDocument(
   }
   for (const fn of footnotesAllPages) {
     blocks.push({
-      id: `b${blockCounter++}`,
+      id: makeStableBlockId(fn.pageIndex, 'fn', fn.region.bbox),
       type: 'footnote',
       pageIndex: fn.pageIndex,
       bbox: fn.region.bbox,

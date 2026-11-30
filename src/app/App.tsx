@@ -41,7 +41,7 @@ import { InfoTooltip } from './components/InfoTooltip.tsx';
 import { LayoutView } from './components/LayoutView.tsx';
 import { PlayerBar } from './components/PlayerBar.tsx';
 import { ReaderView } from './components/ReaderView.tsx';
-import { SidebarDrawer } from './components/SidebarDrawer.tsx';
+import { SidebarDrawer, type AudioExportScope } from './components/SidebarDrawer.tsx';
 import { UnifiedLoader } from './components/UnifiedLoader.tsx';
 import { detectUiLang, getMessages, type AboutSectionId, type UiLang } from './i18n.ts';
 import {
@@ -153,6 +153,7 @@ export function App() {
     speed: initialPrefs.speed ?? 1.0,
   });
   const [autoScroll, setAutoScroll] = useState(true);
+  const [exportScope, setExportScope] = useState<AudioExportScope>('all');
   const [exportProgress, setExportProgress] = useState<AudioExportProgress | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
 
@@ -259,13 +260,17 @@ export function App() {
     return buildReadingQueue(doc, skipOptions);
   }, [doc, skipOptions]);
 
+  // Streaming gate: unlock Reader + PlayerBar as soon as Page 1 AND Sentence 1 audio are ready!
+  // Remaining pages (2..N) and lookahead sentences continue streaming smoothly in the background.
+  const firstPageReady = Boolean(doc && (doc.processedPages >= 1 || doc.isScanned));
   const isDocumentReady = Boolean(
     source &&
-      doc &&
-      docScanComplete &&
+      firstPageReady &&
       (voicePrepState === 'done' || voicePrepState === 'skipped'),
   );
   const isUnifiedLoading = Boolean(source && !errorMessage && !isDocumentReady);
+  const currentPageNumber =
+    (readingQueue[playerState.currentIndex]?.pageIndex ?? 0) + 1;
 
   // Keep current reading block index updated for ahead-of-reading background summarization.
   useEffect(() => {
@@ -426,10 +431,13 @@ export function App() {
     }
   }, [speechLang, voice]);
 
-  // If document scan finished as scanned or empty with no speakable text, skip voice prewarm immediately.
+  // If Page 1 already looks scanned (or scan finished with no speakable text), skip voice prewarm.
   useEffect(() => {
-    if (!source || !doc || !docScanComplete) return;
-    if (voicePrepState === 'pending' && (doc.isScanned || readingQueue.length === 0)) {
+    if (!source || !doc) return;
+    if (
+      voicePrepState === 'pending' &&
+      (doc.isScanned || (docScanComplete && readingQueue.length === 0))
+    ) {
       setVoicePrepState('skipped');
     }
   }, [doc, docScanComplete, readingQueue.length, source, voicePrepState]);
@@ -908,6 +916,24 @@ export function App() {
     if (!isDocumentReady || !doc || !source || doc.isScanned || readingQueue.length === 0) return;
     if (exportAbortRef.current) return;
 
+    const activePageIdx = readingQueue[playerState.currentIndex]?.pageIndex ?? 0;
+    let targetQueue = readingQueue;
+    let exportBaseName = source.name;
+
+    if (exportScope === 'page') {
+      const pageSlice = readingQueue.filter((item) => item.pageIndex === activePageIdx);
+      if (pageSlice.length > 0) {
+        targetQueue = pageSlice;
+        exportBaseName = source.name.replace(/\.pdf$/i, '') + `-p${activePageIdx + 1}.pdf`;
+      }
+    } else if (exportScope === 'from-current' && playerState.currentIndex > 0) {
+      const restSlice = readingQueue.slice(playerState.currentIndex);
+      if (restSlice.length > 0) {
+        targetQueue = restSlice;
+        exportBaseName = source.name.replace(/\.pdf$/i, '') + `-s${playerState.currentIndex + 1}.pdf`;
+      }
+    }
+
     const controller = new AbortController();
     exportAbortRef.current = controller;
     setErrorMessage(null);
@@ -917,14 +943,27 @@ export function App() {
     player.pause();
     const encoder = createAudioExportWorkerClient();
 
+    // Spin up temporary helper Kokoro WASM workers on multi-core devices for large exports!
+    const extraEngines: KokoroTtsEngine[] = [];
+    const isKokoro = isKokoroPtVoice(voice) || isKokoroEnVoice(voice);
+    const hwCores = navigator.hardwareConcurrency || 2;
+    const devMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8;
+    if (isKokoro && hwCores >= 4 && devMem >= 6 && targetQueue.length >= 16) {
+      const helperCount = hwCores >= 8 && devMem >= 8 && targetQueue.length >= 40 ? 2 : 1;
+      for (let k = 0; k < helperCount; k++) {
+        extraEngines.push(new KokoroTtsEngine(() => createKokoroWorkerClient(), 'wasm'));
+      }
+    }
+
     try {
       const result = await exportReadingQueueAudio({
-        queue: readingQueue,
+        queue: targetQueue,
         lang: speechLang,
         voice,
         engine: player.getEngine(),
+        extraEngines,
         encoder,
-        getCachedClip: (id) => player.getCachedClip(id),
+        getCachedClip: (id, text) => player.getCachedClip(id, text),
         preferMp3: true,
         signal: controller.signal,
         onProgress: (p) => {
@@ -934,7 +973,7 @@ export function App() {
         },
       });
 
-      const filename = buildExportFilename(source.name, result.format);
+      const filename = buildExportFilename(exportBaseName, result.format);
       triggerEphemeralDownload(
         new Blob([result.audioBuffer], { type: result.mimeType }),
         filename,
@@ -950,6 +989,9 @@ export function App() {
         setErrorMessage(err instanceof Error ? err.message : String(err));
       }
     } finally {
+      for (const helper of extraEngines) {
+        helper.dispose();
+      }
       encoder.terminate();
       if (exportAbortRef.current === controller) {
         exportAbortRef.current = null;
@@ -959,7 +1001,9 @@ export function App() {
   }, [
     doc,
     ensurePlayer,
+    exportScope,
     isDocumentReady,
+    playerState.currentIndex,
     readingQueue,
     refreshCacheInfo,
     source,
@@ -1000,18 +1044,16 @@ export function App() {
     [analyzerMode, disposePlayer, openDocument, source],
   );
 
-  // Unified loader progress calculation (combining page scan + neural voice into 0..100%).
+  // Initial unified loader progress (until Page 1 + Sentence 1 audio unlock streaming).
   const unifiedOverallPercent = useMemo<number | null>(() => {
     if (!isUnifiedLoading) return null;
     const voiceExpected = voicePrepState !== 'skipped';
 
     let scanFrac = 0;
-    if (docScanComplete) {
+    if (firstPageReady) {
       scanFrac = 1;
-    } else if (doc && doc.pageCount > 0 && doc.processedPages > 0) {
-      scanFrac = doc.processedPages / doc.pageCount;
     } else if (downloadPercent !== null && downloadPercent > 0) {
-      scanFrac = (downloadPercent / 100) * 0.45;
+      scanFrac = (downloadPercent / 100) * 0.75;
     }
 
     if (!voiceExpected) {
@@ -1026,18 +1068,17 @@ export function App() {
       if (playerState.modelDownloadPercent !== null && playerState.modelDownloadPercent > 0) {
         voiceFrac = (playerState.modelDownloadPercent / 100) * 0.85;
       } else if (playerRef.current?.getEngine().isLoaded?.(voice)) {
-        voiceFrac = 0.9;
+        voiceFrac = 0.92;
       } else {
-        voiceFrac = 0.05;
+        voiceFrac = 0.08;
       }
     }
 
     const combined = Math.round(scanFrac * 50 + voiceFrac * 50);
     return combined > 0 ? Math.min(99, combined) : null;
   }, [
-    doc,
-    docScanComplete,
     downloadPercent,
+    firstPageReady,
     isUnifiedLoading,
     playerState.modelDownloadPercent,
     voice,
@@ -1107,8 +1148,18 @@ export function App() {
               ← {source ? t.aboutBackToReader : t.aboutBack}
             </button>
           ) : isDocumentReady && doc ? (
-            <span className="status-chip" data-testid="doc-status">
-              {t.readyPages(doc.pageCount, doc.language, doc.analyzerUsed)}
+            <span
+              className={`status-chip ${!docScanComplete && doc.processedPages < doc.pageCount ? 'status-chip-streaming' : ''}`}
+              data-testid="doc-status"
+            >
+              {!docScanComplete && doc.processedPages < doc.pageCount ? (
+                <>
+                  <span className="streaming-dot" aria-hidden="true" />
+                  {t.streamingPagesChip(doc.processedPages, doc.pageCount, doc.language)}
+                </>
+              ) : (
+                t.readyPages(doc.pageCount, doc.language, doc.analyzerUsed)
+              )}
             </span>
           ) : null}
         </div>
@@ -1131,6 +1182,8 @@ export function App() {
                         exportProgress.current,
                         exportProgress.total,
                         exportProgress.format,
+                        exportProgress.durationSec,
+                        exportProgress.etaSec,
                       )}
               </span>
               <button
@@ -1191,6 +1244,8 @@ export function App() {
         isScannedDoc={Boolean(doc?.isScanned)}
         isExportingAudio={Boolean(exportProgress)}
         hasReadingQueue={readingQueue.length > 0}
+        exportScope={exportScope}
+        currentPageNumber={currentPageNumber}
         view={view}
         copied={copied}
         analyzerMode={analyzerMode}
@@ -1209,6 +1264,7 @@ export function App() {
         onOpenAbout={handleOpenAbout}
         onCopyMarkdown={() => void handleCopyMarkdown()}
         onDownloadMarkdown={handleDownloadMarkdown}
+        onExportScopeChange={setExportScope}
         onDownloadAudio={() => void handleDownloadAudio()}
         onCloseDocument={handleCloseDocument}
         onAnalyzerChange={handleAnalyzerChange}
@@ -1429,7 +1485,7 @@ export function App() {
           ) : isUnifiedLoading ? (
             <UnifiedLoader
               documentName={source.name}
-              scanDone={docScanComplete}
+              scanDone={firstPageReady}
               scanDetail={scanDetailText}
               voiceDone={voicePrepState === 'done'}
               voiceSkipped={voicePrepState === 'skipped'}

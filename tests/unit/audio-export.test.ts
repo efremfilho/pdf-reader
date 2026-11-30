@@ -92,6 +92,7 @@ describe('audio export helpers & streaming Int16 pipeline', () => {
     const cachedClip: SynthesizedClip = {
       cacheKey: 'b0-s0|en|F1',
       sentenceId: 'b0-s0',
+      spokenText: 'Title',
       wavBuffer: cachedWav,
       sampleRate,
       durationSec: 1,
@@ -158,11 +159,12 @@ describe('audio export helpers & streaming Int16 pipeline', () => {
       encoder: mockEncoder,
       getCachedClip: (id) => (id === 'b0-s0' ? cachedClip : undefined),
       preferMp3: true,
+      batchMaxChars: 0,
     });
 
     expect(res.format).toBe('wav');
     expect(res.fallbackReason).toContain('Simulated MP3 encoder failure');
-    // Cached b0-s0 was NOT re-synthesized!
+    // Cached b0-s0 was NOT re-synthesized, AND WAV fallback reused synthesized Int16 buffers without re-running TTS!
     expect(synthCalls).toEqual(['First sentence.', 'Second sentence.', 'Next paragraph.']);
     expect(pushedPauses).toEqual([
       AFTER_HEADING_PAUSE_MS,
@@ -171,6 +173,73 @@ describe('audio export helpers & streaming Int16 pipeline', () => {
       0,
     ]);
     expect(res.audioBuffer.byteLength).toBe(44 + 4 * sampleRate * 2);
+  });
+
+  it('batches short uncached sentences and preserves strict order across a parallel worker pool', async () => {
+    const queue = makeQueue();
+    const synthCalls: string[] = [];
+    const pushedValues: number[] = [];
+    const sampleRate = 8000;
+
+    const makeWorker = (delayMs: number, amplitude: number): TtsEngine => ({
+      id: `pool-${amplitude}`,
+      async load() {},
+      voices: () => [],
+      async synthesize(text) {
+        synthCalls.push(text);
+        await new Promise((r) => setTimeout(r, delayMs));
+        return {
+          pcm: new Float32Array(100).fill(amplitude),
+          sampleRate,
+          durationSec: 100 / sampleRate,
+          synthMs: delayMs,
+          rtf: 0.1,
+        };
+      },
+      dispose() {},
+    });
+
+    // Primary worker is slower (25ms), helper worker is faster (2ms) -> finishes batch 1 BEFORE batch 0!
+    const primary = makeWorker(25, 0.25);
+    const helper = makeWorker(2, 0.75);
+
+    const mockEncoder: AudioEncoderAdapter = {
+      async start() {
+        return { format: 'mp3' };
+      },
+      async pushChunk(pcmInt16) {
+        pushedValues.push(pcmInt16[0]!);
+        return { totalDurationSec: pushedValues.length * 0.01 };
+      },
+      async finish() {
+        return {
+          format: 'mp3',
+          mimeType: 'audio/mpeg',
+          audioBuffer: new ArrayBuffer(128),
+          durationSec: 0.02,
+        };
+      },
+      async cancel() {},
+      terminate() {},
+    };
+
+    // Force 2 batches (`batchMaxChars: 35`): Batch 0 = "Title. First sentence.", Batch 1 = "Second sentence. Next paragraph."
+    await exportReadingQueueAudio({
+      queue,
+      lang: 'en',
+      voice: 'kokoro:pf_dora',
+      engine: primary,
+      extraEngines: [helper],
+      encoder: mockEncoder,
+      batchMaxChars: 35,
+    });
+
+    expect(synthCalls).toEqual([
+      'Title. First sentence.',
+      'Second sentence. Next paragraph.',
+    ]);
+    // Batch 0 (amplitude 0.25 -> ~8192) MUST arrive at encoder before Batch 1 (amplitude 0.75 -> ~24575)!
+    expect(pushedValues[0]).toBeLessThan(pushedValues[1]!);
   });
 
   it('cancels cleanly when AbortSignal fires mid-export', async () => {

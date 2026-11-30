@@ -14,6 +14,7 @@ import { MODEL_BASE_URL, SUPERTONIC_MODEL } from '../config.ts';
 import { fetchModelArrayBuffer } from '../model-cache.ts';
 import { configureSelfHostedOrtWasm } from '../ort-wasm.ts';
 import type { ExecutionBackend } from '../types.ts';
+import { analyzePcmHealth } from '../wav.ts';
 import type { TtsWorkerRequest, TtsWorkerResponse } from '../worker-protocol.ts';
 
 let ttsPipeline: TextToAudioPipeline | null = null;
@@ -294,8 +295,43 @@ self.onmessage = async (event: MessageEvent<TtsWorkerRequest>) => {
         pcmParts.push(part);
       }
 
+      let pcm = concatPcmChunks(pcmParts, sampleRate);
+      const health = analyzePcmHealth(pcm, chunks.length > 0);
+      if (!health.isHealthy && loadedBackend === 'webgpu') {
+        // GPU fp16/shader precision anomaly: transparently rebuild Supertonic on WASM mixed-q8.
+        ttsPipeline = await (pipeline as unknown as (
+          task: 'text-to-speech',
+          model: string,
+          options: Record<string, unknown>,
+        ) => Promise<TextToAudioPipeline>)('text-to-speech', SUPERTONIC_MODEL.repoId, {
+          device: 'wasm',
+          dtype: {
+            text_encoder: 'fp32',
+            latent_denoiser: 'q8',
+            voice_decoder: 'fp32',
+          },
+        });
+        loadedBackend = 'wasm';
+        const retryParts: Float32Array[] = [];
+        for (const chunk of chunks.length > 0 ? chunks : ['.']) {
+          const wrapped = wrapSupertonicChunk(chunk, req.lang);
+          const retryOut = await (ttsPipeline as unknown as (
+            text: string,
+            options: Record<string, unknown>,
+          ) => Promise<{ audio: Float32Array; sampling_rate: number }>)(wrapped, {
+            speaker_embeddings: voiceEmbedding,
+            num_inference_steps: req.numInferenceSteps ?? 5,
+            speed: 1.0,
+          });
+          retryParts.push(
+            retryOut.audio instanceof Float32Array ? retryOut.audio : Float32Array.from(retryOut.audio),
+          );
+          if (retryOut.sampling_rate) sampleRate = retryOut.sampling_rate;
+        }
+        pcm = concatPcmChunks(retryParts, sampleRate);
+      }
+
       const synthMs = performance.now() - t0;
-      const pcm = concatPcmChunks(pcmParts, sampleRate);
       const audioDurationSec = pcm.length / sampleRate;
       const rtf = audioDurationSec > 0 ? synthMs / 1000 / audioDurationSec : 0;
       const outBuffer = pcm.slice().buffer;
