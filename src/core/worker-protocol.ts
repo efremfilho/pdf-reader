@@ -149,6 +149,10 @@ export type TtsWorkerRequest =
       voice: string;
       numInferenceSteps?: number;
       speed?: number;
+    }
+  | {
+      id: number;
+      type: 'tts:cancel-pending';
     };
 
 export type TtsWorkerResponse =

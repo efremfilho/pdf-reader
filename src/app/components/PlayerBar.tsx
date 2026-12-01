@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { KOKORO_EN_VOICES, KOKORO_PT_VOICES } from '../../core/tts/kokoro-engine.ts';
+import { RAPIDO_PT_VOICES } from '../../core/tts/rapido-engine.ts';
 import { SUPERTONIC_VOICES } from '../../core/tts/supertonic-engine.ts';
 import type { SkipOptions, VisualReadMode } from '../../core/tts/types.ts';
 import type { PlayerSnapshot } from '../audio-controller.ts';
@@ -74,7 +75,12 @@ export function PlayerBar({
       : 0;
   const bufferedPct =
     state.totalSentences > 0
-      ? Math.min(100, ((state.currentIndex + state.bufferedCount) / state.totalSentences) * 100)
+      ? Math.min(
+          100,
+          ((state.currentIndex + (isPlaying ? 1 : 0) + state.bufferedCount) /
+            state.totalSentences) *
+            100,
+        )
       : 0;
 
   return (
@@ -313,7 +319,7 @@ export function PlayerBar({
             </span>
             {state.bufferedCount > 0 && (
               <span className="buffer-pill" data-testid="audio-buffer-pill">
-                {messages.bufferedAheadBadge(state.bufferedCount)}
+                {messages.bufferedAheadBadge(state.bufferedCount, state.bufferedSec)}
               </span>
             )}
           </div>
@@ -349,8 +355,8 @@ export function PlayerBar({
             >
               {speechLang === 'pt' ? (
                 <>
-                  <optgroup label={messages.voiceGroupKokoroPt}>
-                    {KOKORO_PT_VOICES.map((v) => (
+                  <optgroup label={messages.voiceGroupRapidoPt}>
+                    {RAPIDO_PT_VOICES.map((v) => (
                       <option key={v.id} value={v.id}>
                         {v.label}
                       </option>
@@ -360,6 +366,13 @@ export function PlayerBar({
                     {SUPERTONIC_VOICES.map((v) => (
                       <option key={v.id} value={v.id}>
                         {v.id}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label={messages.voiceGroupKokoroPt}>
+                    {KOKORO_PT_VOICES.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
                       </option>
                     ))}
                   </optgroup>

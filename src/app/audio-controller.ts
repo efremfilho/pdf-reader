@@ -38,6 +38,9 @@ export interface PlayerSnapshot {
   remainingSec: number;
   totalSec: number;
   bufferedCount: number;
+  bufferedSec: number;
+  prebufferCurrent: number;
+  prebufferTotal: number;
   modelProgressText: string | null;
   modelDownloadPercent: number | null;
   error: string | null;
@@ -92,6 +95,8 @@ export class SynchronizedAudioPlayer {
 
   private modelProgressText: string | null = null;
   private modelDownloadPercent: number | null = null;
+  private prebufferCurrent = 0;
+  private prebufferTotal = 0;
   private error: string | null = null;
 
   private blobUrls = new Map<string, string>();
@@ -168,14 +173,14 @@ export class SynchronizedAudioPlayer {
     this.gestureUnlocked = true;
     try {
       if (!this.unlockBlobUrl) {
-        const silentWav = encodeMonoWav(new Float32Array(80), 8000);
+        // 100 ms of 24 kHz silence (matches Kokoro sample rate and stays strictly blob: CSP-safe).
+        const silentWav = encodeMonoWav(new Float32Array(2400), 24_000);
         this.unlockBlobUrl = URL.createObjectURL(new Blob([silentWav], { type: 'audio/wav' }));
       }
       const unlockUrl = this.unlockBlobUrl;
       for (const el of [this.audioA, this.audioB]) {
-        el.muted = false;
-        el.volume = 1.0;
         if (!el.src) {
+          el.muted = true;
           el.src = unlockUrl;
           const p = el.play();
           if (p && typeof p.then === 'function') {
@@ -184,8 +189,16 @@ export class SynchronizedAudioPlayer {
                 el.pause();
                 el.currentTime = 0;
               }
-            }).catch(() => {});
+              el.muted = false;
+              el.volume = 1.0;
+            }).catch(() => {
+              el.muted = false;
+              el.volume = 1.0;
+            });
           }
+        } else {
+          el.muted = false;
+          el.volume = 1.0;
         }
       }
     } catch {
@@ -248,16 +261,31 @@ export class SynchronizedAudioPlayer {
     }
 
     if (voiceOrLangChanged) {
+      this.playToken++;
+      this.stopRafLoop();
+      this.activeAudio.pause();
+      this.standbyAudio.pause();
+      this.activeClip = null;
+      this.activeWord = null;
       this.standbyKey = null;
       this.standbyIndex = -1;
+      this.error = null;
+      this.modelProgressText = null;
+      this.modelDownloadPercent = null;
+
       if (wasPlaying) {
         void this.playFromIndex(this.currentIndex);
         return;
-      } else if (this.status === 'paused') {
-        this.activeClip = null;
-        this.activeAudio.pause();
-        this.activeAudio.removeAttribute('src');
       }
+
+      this.status = 'idle';
+      this.emitState();
+      // If the newly selected voice shares an already-loaded engine (e.g. switching
+      // Clara -> Bruno -> Marina -> Lucas in Rápido PT-BR), start prebuffering immediately!
+      if (this.engine.isLoaded?.(voice)) {
+        this.synthQueue.startInitialPrebuffer(this.currentIndex);
+      }
+      return;
     }
 
     if (this.status === 'playing') {
@@ -366,10 +394,29 @@ export class SynchronizedAudioPlayer {
       }
 
       if (token !== this.playToken) return;
-      const clip = await this.synthQueue.ensureAt(targetIdx);
+      // Pre-synthesize the initial audio buffer (up to 3 sentences or >= 14s, or 100% of
+      // short documents) so Play starts immediately with real audio runway ahead.
+      this.prebufferCurrent = 0;
+      this.prebufferTotal = Math.min(3, Math.max(1, this.queue.length - targetIdx));
+      this.emitState();
+
+      const firstClip = await this.synthQueue.prebufferRange(
+        targetIdx,
+        3,
+        14,
+        (doneCount, plannedCount) => {
+          if (token !== this.playToken) return;
+          this.prebufferCurrent = doneCount;
+          this.prebufferTotal = plannedCount;
+          this.emitState();
+        },
+        () => token !== this.playToken,
+      );
       if (token !== this.playToken) return;
-      // Prime object URL for sentence 1 AND continue streaming ~28s of initial audio in the background!
-      this.getOrCreateBlobUrl(clip);
+      if (firstClip) {
+        this.getOrCreateBlobUrl(firstClip);
+      }
+      // Continue gently buffering up to 45s in the background now that PDF scanning is done!
       this.synthQueue.startInitialPrebuffer(targetIdx);
       this.status = 'idle';
       this.modelProgressText = null;
@@ -510,7 +557,7 @@ export class SynchronizedAudioPlayer {
   private preloadStandby(nextIndex: number): void {
     const nextItem = this.queue[nextIndex];
     if (!nextItem) return;
-    const clip = this.synthQueue.getCached(nextItem.sentenceId);
+    const clip = this.synthQueue.getCached(nextItem.sentenceId, nextItem.spokenText);
     if (!clip) return;
     if (this.standbyKey === clip.cacheKey && this.standbyIndex === nextIndex) return;
 
@@ -531,9 +578,10 @@ export class SynchronizedAudioPlayer {
   ): Promise<void> {
     const url = this.getOrCreateBlobUrl(clip);
     const audio = this.activeAudio;
+    audio.pause();
     audio.src = url;
-    audio.currentTime = 0;
     applyPlaybackRate(audio, this.speed);
+    audio.load();
 
     this.activeClip = clip;
     this.currentIndex = index;
@@ -570,7 +618,7 @@ export class SynchronizedAudioPlayer {
 
     const token = this.playToken;
     const nextItem = this.queue[nextIndex]!;
-    const cachedNext = this.synthQueue.getCached(nextItem.sentenceId);
+    const cachedNext = this.synthQueue.getCached(nextItem.sentenceId, nextItem.spokenText);
 
     // Fast path: standby audio element already preloaded next sentence -> swap seamlessly!
     if (cachedNext && this.standbyKey === cachedNext.cacheKey && this.standbyIndex === nextIndex) {
@@ -686,6 +734,8 @@ export class SynchronizedAudioPlayer {
       URL.revokeObjectURL(url);
     }
     this.blobUrls.clear();
+    this.prebufferCurrent = 0;
+    this.prebufferTotal = 0;
     this.error = null;
     this.emitState();
   }
@@ -711,12 +761,10 @@ export class SynchronizedAudioPlayer {
       this.speed,
     );
 
-    let bufferedCount = 0;
-    for (let i = this.currentIndex; i < this.queue.length; i++) {
-      const qItem = this.queue[i]!;
-      if (this.synthQueue.getCached(qItem.sentenceId, qItem.spokenText)) bufferedCount++;
-      else break;
-    }
+    const bufStats = this.synthQueue.getBufferedAheadStats(
+      this.currentIndex,
+      this.status !== 'playing',
+    );
 
     this.callbacks.onStateChange({
       status: this.status,
@@ -729,7 +777,10 @@ export class SynchronizedAudioPlayer {
       elapsedSec: times.elapsedSec,
       remainingSec: times.remainingSec,
       totalSec: times.totalSec,
-      bufferedCount,
+      bufferedCount: bufStats.count,
+      bufferedSec: bufStats.durationSec,
+      prebufferCurrent: this.prebufferCurrent,
+      prebufferTotal: this.prebufferTotal,
       modelProgressText: this.modelProgressText,
       modelDownloadPercent: this.modelDownloadPercent,
       error: this.error,

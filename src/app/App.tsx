@@ -24,6 +24,7 @@ import {
   isKokoroVoice,
 } from '../core/tts/kokoro-engine.ts';
 import { MultiTtsEngine } from '../core/tts/multi-engine.ts';
+import { RapidoTtsEngine, isRapidoVoice } from '../core/tts/rapido-engine.ts';
 import { buildReadingQueue } from '../core/tts/reading-queue.ts';
 import { SupertonicTtsEngine } from '../core/tts/supertonic-engine.ts';
 import { DEFAULT_SKIP_OPTIONS, type SkipOptions, type TtsEngine } from '../core/tts/types.ts';
@@ -50,6 +51,7 @@ import {
   createHeronWorkerClient,
   createKokoroWorkerClient,
   createPdfWorkerClient,
+  createRapidoWorkerClient,
   createSupertonicWorkerClient,
   createVlmWorkerClient,
 } from './worker-clients.ts';
@@ -101,6 +103,9 @@ const INITIAL_PLAYER_STATE: PlayerSnapshot = {
   remainingSec: 0,
   totalSec: 0,
   bufferedCount: 0,
+  bufferedSec: 0,
+  prebufferCurrent: 0,
+  prebufferTotal: 0,
   modelProgressText: null,
   modelDownloadPercent: null,
   error: null,
@@ -261,12 +266,12 @@ export function App() {
     return buildReadingQueue(doc, skipOptions);
   }, [doc, skipOptions]);
 
-  // Streaming gate: unlock Reader + PlayerBar as soon as Page 1 AND Sentence 1 audio are ready!
-  // Remaining pages (2..N) and lookahead sentences continue streaming smoothly in the background.
-  const firstPageReady = Boolean(doc && (doc.processedPages >= 1 || doc.isScanned));
+  // Full upfront unified loading gate: wait for ALL pages AND neural voice + initial
+  // audio buffer so reading & playback run at 100% speed with zero PDF CPU contention.
   const isDocumentReady = Boolean(
     source &&
-      firstPageReady &&
+      doc &&
+      docScanComplete &&
       (voicePrepState === 'done' || voicePrepState === 'skipped'),
   );
   const isUnifiedLoading = Boolean(source && !errorMessage && !isDocumentReady);
@@ -397,6 +402,7 @@ export function App() {
     const engine = new MultiTtsEngine(
       new SupertonicTtsEngine(() => createSupertonicWorkerClient(), backend),
       new KokoroTtsEngine(() => createKokoroWorkerClient(), backend),
+      new RapidoTtsEngine(() => createRapidoWorkerClient(), backend),
     );
     const nextPlayer = new SynchronizedAudioPlayer(engine, {
       onStateChange: (snapshot) => {
@@ -421,18 +427,18 @@ export function App() {
     }
   }, [doc, speechLang]);
 
-  // Match voice dialect automatically (Portuguese -> Kokoro pt-BR Dora; English -> EN voice).
+  // Match voice dialect automatically (Portuguese -> Rápido PT-BR Clara; English -> EN voice).
   useEffect(() => {
     if (speechLang === 'pt') {
-      if (isKokoroEnVoice(voice) || (!voiceManualRef.current && !isKokoroPtVoice(voice))) {
-        setVoice('kokoro:pf_dora');
+      if (isKokoroEnVoice(voice) || (!voiceManualRef.current && !isRapidoVoice(voice))) {
+        setVoice('rapido:0');
       }
-    } else if (speechLang === 'en' && isKokoroPtVoice(voice)) {
+    } else if (speechLang === 'en' && (isRapidoVoice(voice) || isKokoroPtVoice(voice))) {
       setVoice(voiceManualRef.current ? 'kokoro:af_heart' : 'F1');
     }
   }, [speechLang, voice]);
 
-  // If Page 1 already looks scanned (or scan finished with no speakable text), skip voice prewarm.
+  // If the scanned document has no speakable text, skip voice prewarm.
   useEffect(() => {
     if (!source || !doc) return;
     if (
@@ -443,16 +449,17 @@ export function App() {
     }
   }, [doc, docScanComplete, readingQueue.length, source, voicePrepState]);
 
-  // Unified loading Phase 2: as soon as page 1 reveals the document language & queue,
-  // warm the neural voice model + first audio clip in parallel with remaining pages.
+  // Unified loading Stages 2 & 3: once ALL document pages are extracted (Stage 1 complete),
+  // load the local neural voice model and pre-synthesize the initial audio buffer without
+  // fighting PDF.js or Heron for CPU/RAM.
   useEffect(() => {
-    if (!source || !doc || doc.isScanned || readingQueue.length === 0) return;
+    if (!source || !doc || !docScanComplete || doc.isScanned || readingQueue.length === 0) return;
     if (voicePrepState !== 'pending') return;
     if (prewarmedSourceIdRef.current === source.id) return;
     // Wait for language/voice auto-selection to align so we warm the exact target engine.
     if (!speechLangManualRef.current && doc.language !== speechLang) return;
-    if (speechLang === 'pt' && !voiceManualRef.current && !isKokoroPtVoice(voice)) return;
-    if (speechLang === 'en' && isKokoroPtVoice(voice)) return;
+    if (speechLang === 'pt' && !voiceManualRef.current && !isRapidoVoice(voice)) return;
+    if (speechLang === 'en' && (isRapidoVoice(voice) || isKokoroPtVoice(voice))) return;
 
     const capturedSourceId = source.id;
     prewarmedSourceIdRef.current = capturedSourceId;
@@ -469,6 +476,7 @@ export function App() {
     });
   }, [
     doc,
+    docScanComplete,
     ensurePlayer,
     readingQueue,
     refreshCacheInfo,
@@ -952,8 +960,12 @@ export function App() {
     );
     const navMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
     const cores = navigator.hardwareConcurrency || 4;
-    const maxPoolHelpers =
-      navMem !== undefined && navMem < 4
+    const isHeavyModel = isRapidoVoice(voice);
+    const maxPoolHelpers = isHeavyModel
+      ? navMem !== undefined && navMem < 8
+        ? 0
+        : Math.min(2, Math.max(0, Math.floor(cores / 3)))
+      : navMem !== undefined && navMem < 4
         ? 0
         : navMem !== undefined && navMem < 8
           ? 1
@@ -962,9 +974,11 @@ export function App() {
     const extraEngines: TtsEngine[] = [];
     for (let i = 0; i < helperCount; i++) {
       extraEngines.push(
-        isKokoroVoice(voice)
-          ? new KokoroTtsEngine(() => createKokoroWorkerClient(), 'wasm')
-          : new SupertonicTtsEngine(() => createSupertonicWorkerClient(), 'wasm'),
+        isRapidoVoice(voice)
+          ? new RapidoTtsEngine(() => createRapidoWorkerClient(), 'wasm')
+          : isKokoroVoice(voice)
+            ? new KokoroTtsEngine(() => createKokoroWorkerClient(), 'wasm')
+            : new SupertonicTtsEngine(() => createSupertonicWorkerClient(), 'wasm'),
       );
     }
 
@@ -1057,16 +1071,28 @@ export function App() {
     [analyzerMode, disposePlayer, openDocument, source],
   );
 
-  // Initial unified loader progress (until Page 1 + Sentence 1 audio unlock streaming).
+  const voiceEngineLoaded = Boolean(
+    voicePrepState === 'done' ||
+      (voicePrepState === 'running' && playerRef.current?.getEngine().isLoaded?.(voice)),
+  );
+  const voiceModelActive = docScanComplete && voicePrepState === 'running' && !voiceEngineLoaded;
+  const audioBufferActive = docScanComplete && voicePrepState === 'running' && voiceEngineLoaded;
+
+  // Upfront 3-stage unified loader progress:
+  // Stage 1 (0–40%): Full document scan & layout
+  // Stage 2 (40–75%): Neural voice model download / init
+  // Stage 3 (75–100%): Initial audio buffer pre-generation
   const unifiedOverallPercent = useMemo<number | null>(() => {
     if (!isUnifiedLoading) return null;
     const voiceExpected = voicePrepState !== 'skipped';
 
     let scanFrac = 0;
-    if (firstPageReady) {
+    if (docScanComplete) {
       scanFrac = 1;
+    } else if (doc && doc.pageCount > 0) {
+      scanFrac = Math.min(0.98, doc.processedPages / doc.pageCount);
     } else if (downloadPercent !== null && downloadPercent > 0) {
-      scanFrac = (downloadPercent / 100) * 0.75;
+      scanFrac = (downloadPercent / 100) * 0.25;
     }
 
     if (!voiceExpected) {
@@ -1074,27 +1100,37 @@ export function App() {
       return pct > 0 ? Math.min(99, pct) : null;
     }
 
-    let voiceFrac = 0;
-    if (voicePrepState === 'done') {
-      voiceFrac = 1;
-    } else if (voicePrepState === 'running') {
+    let voiceModelFrac = 0;
+    if (voiceEngineLoaded) {
+      voiceModelFrac = 1;
+    } else if (voiceModelActive) {
       if (playerState.modelDownloadPercent !== null && playerState.modelDownloadPercent > 0) {
-        voiceFrac = (playerState.modelDownloadPercent / 100) * 0.85;
-      } else if (playerRef.current?.getEngine().isLoaded?.(voice)) {
-        voiceFrac = 0.92;
+        voiceModelFrac = (playerState.modelDownloadPercent / 100) * 0.9;
       } else {
-        voiceFrac = 0.08;
+        voiceModelFrac = 0.1;
       }
     }
 
-    const combined = Math.round(scanFrac * 50 + voiceFrac * 50);
+    let bufferFrac = 0;
+    if (voicePrepState === 'done') {
+      bufferFrac = 1;
+    } else if (audioBufferActive && playerState.prebufferTotal > 0) {
+      bufferFrac = Math.min(0.95, playerState.prebufferCurrent / playerState.prebufferTotal);
+    }
+
+    const combined = Math.round(scanFrac * 40 + voiceModelFrac * 35 + bufferFrac * 25);
     return combined > 0 ? Math.min(99, combined) : null;
   }, [
+    audioBufferActive,
+    doc,
+    docScanComplete,
     downloadPercent,
-    firstPageReady,
     isUnifiedLoading,
     playerState.modelDownloadPercent,
-    voice,
+    playerState.prebufferCurrent,
+    playerState.prebufferTotal,
+    voiceEngineLoaded,
+    voiceModelActive,
     voicePrepState,
   ]);
 
@@ -1104,10 +1140,17 @@ export function App() {
       ? t.processingPages(doc.processedPages, doc.pageCount)
       : t.noRegionsYet);
 
-  const voiceDetailText =
-    voicePrepState === 'pending'
-      ? t.loaderStepPending
-      : playerState.modelProgressText || t.preparingAudio;
+  const voiceModelDetailText =
+    playerState.modelProgressText || t.loadingVoice;
+
+  const audioBufferDetailText =
+    playerState.prebufferTotal > 0
+      ? t.preparingAudioStep(
+          playerState.prebufferCurrent,
+          playerState.prebufferTotal,
+          playerState.bufferedSec,
+        )
+      : t.preparingAudio;
 
   // Post-ready secondary loading banner (only when switching to an uncached voice mid-reading).
   const showRuntimeVoiceBanner =
@@ -1498,11 +1541,15 @@ export function App() {
           ) : isUnifiedLoading ? (
             <UnifiedLoader
               documentName={source.name}
-              scanDone={firstPageReady}
+              scanDone={docScanComplete}
               scanDetail={scanDetailText}
-              voiceDone={voicePrepState === 'done'}
+              voiceModelDone={voiceEngineLoaded}
+              voiceModelActive={voiceModelActive}
               voiceSkipped={voicePrepState === 'skipped'}
-              voiceDetail={voiceDetailText}
+              voiceModelDetail={voiceModelDetailText}
+              audioBufferDone={voicePrepState === 'done'}
+              audioBufferActive={audioBufferActive}
+              audioBufferDetail={audioBufferDetailText}
               overallPercent={unifiedOverallPercent}
               messages={t}
               onCancel={handleCloseDocument}

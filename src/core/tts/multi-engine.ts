@@ -1,15 +1,17 @@
 /**
- * Composite `TtsEngine` that routes lazily between Supertonic 3 (default, 31
- * languages incl. PT & EN) and Kokoro-82M Timestamped (opt-in English voices
- * with native per-word duration timestamps).
+ * Composite `TtsEngine` that routes lazily between:
+ * - Rápido PT-BR (default for Brazilian Portuguese, Apache-2.0, 48 kHz, 4 native speakers)
+ * - Supertonic 3 (default for English & multilingual, 44.1 kHz, 10 voices)
+ * - Kokoro-82M Timestamped (compact 82 MB English & Portuguese voices with native timestamps)
  *
- * Neither worker downloads weights until a voice belonging to that engine is
- * actually synthesized or exported.
+ * No worker downloads weights until a voice belonging to that engine is actually
+ * loaded, synthesized, or exported.
  */
 
 import { SUPERTONIC_MODEL } from '../config.ts';
 import type { ProgressPayload } from '../worker-protocol.ts';
 import { KOKORO_EN_VOICES, KOKORO_PT_VOICES, isKokoroVoice } from './kokoro-engine.ts';
+import { RAPIDO_PT_VOICES, isRapidoVoice } from './rapido-engine.ts';
 import { SUPERTONIC_VOICES } from './supertonic-engine.ts';
 import type { TtsEngine, TtsSynthesisResult, TtsSynthesizeOptions, TtsVoiceInfo } from './types.ts';
 
@@ -17,14 +19,18 @@ export class MultiTtsEngine implements TtsEngine {
   readonly id = 'multi-tts';
   private readonly supertonic: TtsEngine;
   private readonly kokoro: TtsEngine;
+  private readonly rapido?: TtsEngine;
 
-  constructor(supertonic: TtsEngine, kokoro: TtsEngine) {
+  constructor(supertonic: TtsEngine, kokoro: TtsEngine, rapido?: TtsEngine) {
     this.supertonic = supertonic;
     this.kokoro = kokoro;
+    this.rapido = rapido;
   }
 
   private pickEngine(voice?: string): TtsEngine {
-    return voice && isKokoroVoice(voice) ? this.kokoro : this.supertonic;
+    if (voice && isRapidoVoice(voice) && this.rapido) return this.rapido;
+    if (voice && isKokoroVoice(voice)) return this.kokoro;
+    return this.supertonic;
   }
 
   isLoaded(voice?: string): boolean {
@@ -33,7 +39,9 @@ export class MultiTtsEngine implements TtsEngine {
   }
 
   displayNameForVoice(voice?: string): string {
-    return voice && isKokoroVoice(voice) ? 'Kokoro 82M' : 'Supertonic 3';
+    if (voice && isRapidoVoice(voice) && this.rapido) return 'Rápido PT-BR';
+    if (voice && isKokoroVoice(voice)) return 'Kokoro 82M';
+    return 'Supertonic 3';
   }
 
   sampleRateForVoice(voice?: string): number {
@@ -47,7 +55,11 @@ export class MultiTtsEngine implements TtsEngine {
 
   voices(lang: string): TtsVoiceInfo[] {
     if (lang === 'pt') {
-      return [...KOKORO_PT_VOICES, ...SUPERTONIC_VOICES];
+      return [
+        ...(this.rapido ? RAPIDO_PT_VOICES : []),
+        ...SUPERTONIC_VOICES,
+        ...KOKORO_PT_VOICES,
+      ];
     }
     if (lang === 'en') {
       return [...SUPERTONIC_VOICES, ...KOKORO_EN_VOICES];
@@ -59,7 +71,14 @@ export class MultiTtsEngine implements TtsEngine {
     return this.pickEngine(options.voice).synthesize(text, options);
   }
 
+  cancelPending(): void {
+    this.rapido?.cancelPending?.();
+    this.kokoro.cancelPending?.();
+    this.supertonic.cancelPending?.();
+  }
+
   dispose(): void {
+    this.rapido?.dispose();
     this.supertonic.dispose();
     this.kokoro.dispose();
   }

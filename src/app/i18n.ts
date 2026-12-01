@@ -29,7 +29,7 @@ const MESSAGES = {
     trySample: 'Or try a built-in test PDF:',
     modelsTitle: 'Local AI Models',
     modelsInfo:
-      'Downloaded once from Hugging Face Hub: Layout AI (~171 MB WebGPU / ~69 MB WASM), Kokoro 82M PT-BR & EN voice with word timestamps (~163 MB WebGPU / ~86 MB WASM), and Supertonic 3 multilingual voice (~200 MB WebGPU / ~207 MB WASM).',
+      'Downloaded once from Hugging Face Hub: Layout AI (~69–171 MB), Rápido PT-BR native 48 kHz Brazilian voice (~211 MB, 4 speakers), Supertonic 3 multilingual voice (~200–207 MB), and Kokoro 82M (~86 MB).',
     webgpuReady: 'WebGPU ready',
     wasmFallback: 'WASM mode (slower than WebGPU)',
     cachedLabel: 'Cached models',
@@ -73,7 +73,8 @@ const MESSAGES = {
     processingPages: (done: number, total: number) => `Scanning page ${done} of ${total}…`,
     streamingPagesChip: (done: number, total: number, lang: string) =>
       `Streaming ${done}/${total} · ${lang.toUpperCase()}`,
-    bufferedAheadBadge: (count: number) => `${count} ready`,
+    bufferedAheadBadge: (count: number, sec = 0) =>
+      sec >= 1 ? `+${Math.round(sec)}s ready (${count})` : `${count} ready`,
     readyPages: (total: number, lang: string, analyzer: string) =>
       `${total} ${total === 1 ? 'page' : 'pages'} · ${lang.toUpperCase()} · ${analyzer}`,
     scannedTitle: 'Scanned PDF detected',
@@ -122,11 +123,16 @@ const MESSAGES = {
     loadingVlmStatus: 'Loading visual summary model (Qwen3.5-0.8B)…',
     // Stage 5 polish & Kokoro EN + PT-BR
     readingProgressAria: 'Reading progress',
+    voiceGroupRapidoPt: 'Rápido PT-BR (Brazil · 48 kHz studio)',
     voiceGroupSupertonic: 'Supertonic 3 (EN)',
     voiceGroupSupertonicPt: 'Supertonic 3 (PT — European accent)',
     voiceGroupKokoro: 'Kokoro 82M (EN · word timestamps)',
-    voiceGroupKokoroPt: 'Kokoro 82M (Portuguese BR · timestamps)',
+    voiceGroupKokoroPt: 'Kokoro 82M (PT-BR compact · 82 MB)',
     preparingAudio: 'Preparing audio for instant playback…',
+    preparingAudioStep: (done: number, total: number, sec: number) =>
+      sec >= 1
+        ? `Sentence ${Math.min(done + 1, total)} of ${total} (${Math.round(sec)}s ready)…`
+        : `Synthesizing sentence ${Math.min(done + 1, total)} of ${total}…`,
     loadingHeronStatus: (b: string) => `Loading Docling Heron (${b})…`,
     sampleScanned: 'Scanned',
     // Side drawer & navigation
@@ -138,11 +144,19 @@ const MESSAGES = {
     drawerAiSection: 'AI Models & Engine',
     drawerAboutLink: 'About & Guide',
     // Unified centered loader
-    loaderTitle: 'Preparing your document & audio',
-    loaderSubtitle: 'Scanning page layout and tuning the neural voice locally in your browser…',
-    loaderStepScan: 'Page scan & layout',
-    loaderStepVoice: 'Neural voice & audio',
-    loaderStepPending: 'Waiting for page 1…',
+    loaderTitle: 'Loading document & neural audio',
+    loaderSubtitle:
+      'Everything is prepared upfront locally in your browser so reading and playback stay smooth with zero interruptions.',
+    loaderStepScan: '1. Reading & layout analysis',
+    loaderStepScanExplain:
+      'Extracting pages, columns, headings, and tables locally in RAM — nothing leaves your device.',
+    loaderStepVoice: '2. Loading local neural voice',
+    loaderStepVoiceExplain:
+      'Downloaded once from Hugging Face and cached in your browser so future documents open much faster.',
+    loaderStepBuffer: '3. Pre-generating initial audio',
+    loaderStepBufferExplain:
+      'Synthesizing the opening sentences ahead of time so Play starts immediately without stuttering.',
+    loaderStepPending: 'Waiting for previous step…',
     loaderStepDone: 'Ready',
     loaderStepSkipped: 'On demand',
     loaderCancel: 'Cancel',
@@ -164,7 +178,7 @@ const MESSAGES = {
     tooltipSpeed:
       'Adjust playback speed live from 0.5× to 4.0× while preserving natural voice pitch — zero re-synthesis delay.',
     tooltipVoice:
-      'Choose language and neural voice. Kokoro 82M provides Brazilian Portuguese and English with native word-by-word timestamps; Supertonic 3 supports 31 languages.',
+      'Choose language and neural voice. Rápido PT-BR delivers studio 48 kHz Brazilian Portuguese across 4 voices (Clara, Marina, Bruno, Lucas) with zero extra download between them; Supertonic 3 and Kokoro 82M cover English and extra voices.',
     tooltipSkip:
       'Filter out footnotes, academic citations [1, 2], raw URLs, formulas, or choose how tables and figures are read aloud.',
     // About page
@@ -199,8 +213,8 @@ const MESSAGES = {
       'about-voices': {
         title: 'Neural Voices & Languages',
         body: [
-          'Kokoro 82M (Apache-2.0, ~86 MB WASM / ~163 MB WebGPU) is the default voice for Brazilian Portuguese (Dora, Alex, Santa) and an option for American & British English (Heart, Bella, Sarah, Adam, Michael, Emma, George). It uses 100% MIT pure-JS phonemization (zero GPL) and outputs native per-token durations for exact word-by-word highlighting.',
-          'Supertonic 3 (Open RAIL-M, ~200–207 MB) supports 31 languages with 10 expressive voices (F1–F5, M1–M5). Its Portuguese voice carries a European accent, so Kokoro 82M is automatically selected for Brazilian Portuguese documents.',
+          'Rápido PT-BR (Apache-2.0, ~211 MB cached once) is the default engine for Brazilian Portuguese, trained from scratch for authentic pt-BR pronunciation at 48 kHz with native word-level timestamps. All 4 voices (Clara, Marina, Bruno, Lucas) share the same cached model so switching between them requires zero extra download.',
+          'Supertonic 3 (Open RAIL-M, ~200–207 MB) is the default for English and supports 31 languages (F1–F5, M1–M5). Kokoro 82M (Apache-2.0, ~86 MB WASM) is also available as a lightweight alternative for English (Heart, Bella, Sarah, Adam, Michael, Emma, George) and compact Portuguese.',
         ],
       },
       'about-playback': {
@@ -228,7 +242,7 @@ const MESSAGES = {
         title: 'WebGPU vs. WASM, Models & Open-Source Licenses',
         body: [
           'WebGPU runs ONNX models directly on your GPU for dramatically faster layout detection and speech synthesis. When WebGPU is unavailable or software-emulated, the app automatically falls back to multi-threaded / SIMD WebAssembly (WASM) hosted locally with strict Content Security Policy (zero external scripts or CDNs).',
-          'Application code is MIT licensed with zero GPL dependencies. Local models use permissive open licenses: Docling Heron (Apache-2.0 / MIT int8), Kokoro 82M (Apache-2.0), Supertonic 3 (BigScience Open RAIL-M), and optional Qwen3.5-0.8B (Apache-2.0).',
+          'Application code is MIT licensed with zero GPL dependencies. Local models use permissive open licenses: Docling Heron (Apache-2.0 / MIT int8), Rápido PT-BR (Apache-2.0), Kokoro 82M (Apache-2.0), Supertonic 3 (BigScience Open RAIL-M), and optional Qwen3.5-0.8B (Apache-2.0).',
         ],
       },
     },
@@ -244,7 +258,7 @@ const MESSAGES = {
     trySample: 'Ou teste com um PDF sintético:',
     modelsTitle: 'Modelos de IA locais',
     modelsInfo:
-      'Baixados uma única vez do Hugging Face Hub: IA de layout (~171 MB WebGPU / ~69 MB WASM), voz Kokoro 82M PT-BR e EN com timestamps (~163 MB WebGPU / ~86 MB WASM) e voz multilíngue Supertonic 3 (~200 MB WebGPU / ~207 MB WASM).',
+      'Baixados uma única vez do Hugging Face Hub: IA de layout (~69–171 MB), voz brasileira nativa Rápido PT-BR 48 kHz (~211 MB, 4 vozes), voz multilíngue Supertonic 3 (~200–207 MB) e Kokoro 82M (~86 MB).',
     webgpuReady: 'WebGPU pronto',
     wasmFallback: 'Modo WASM (mais lento que WebGPU)',
     cachedLabel: 'Modelos em cache',
@@ -288,7 +302,8 @@ const MESSAGES = {
     processingPages: (done: number, total: number) => `Escaneando página ${done} de ${total}…`,
     streamingPagesChip: (done: number, total: number, lang: string) =>
       `Streaming ${done}/${total} · ${lang.toUpperCase()}`,
-    bufferedAheadBadge: (count: number) => `${count} prontas`,
+    bufferedAheadBadge: (count: number, sec = 0) =>
+      sec >= 1 ? `+${Math.round(sec)}s prontos (${count})` : `${count} prontas`,
     readyPages: (total: number, lang: string, analyzer: string) =>
       `${total} ${total === 1 ? 'página' : 'páginas'} · ${lang.toUpperCase()} · ${analyzer}`,
     scannedTitle: 'PDF escaneado detectado',
@@ -337,11 +352,16 @@ const MESSAGES = {
     loadingVlmStatus: 'Carregando modelo visual (Qwen3.5-0.8B)…',
     // Stage 5 polish & Kokoro EN + PT-BR
     readingProgressAria: 'Progresso da leitura',
+    voiceGroupRapidoPt: 'Rápido PT-BR (Brasil · 48 kHz estúdio)',
     voiceGroupSupertonic: 'Supertonic 3 (EN)',
     voiceGroupSupertonicPt: 'Supertonic 3 (PT — sotaque de Portugal)',
     voiceGroupKokoro: 'Kokoro 82M (EN · timestamps por palavra)',
-    voiceGroupKokoroPt: 'Kokoro 82M (Português BR · timestamps)',
+    voiceGroupKokoroPt: 'Kokoro 82M (PT-BR compacto · 82 MB)',
     preparingAudio: 'Preparando áudio para tocar na hora…',
+    preparingAudioStep: (done: number, total: number, sec: number) =>
+      sec >= 1
+        ? `Frase ${Math.min(done + 1, total)} de ${total} (${Math.round(sec)}s prontos)…`
+        : `Sintetizando frase ${Math.min(done + 1, total)} de ${total}…`,
     loadingHeronStatus: (b: string) => `Carregando Docling Heron (${b})…`,
     sampleScanned: 'Escaneado',
     // Side drawer & navigation
@@ -353,11 +373,19 @@ const MESSAGES = {
     drawerAiSection: 'Modelos de IA e Motor',
     drawerAboutLink: 'Sobre e Guia',
     // Unified centered loader
-    loaderTitle: 'Preparando documento e áudio',
-    loaderSubtitle: 'Escaneando as páginas e preparando a voz neural localmente no navegador…',
-    loaderStepScan: 'Leitura das páginas',
-    loaderStepVoice: 'Voz neural e áudio',
-    loaderStepPending: 'Aguardando página 1…',
+    loaderTitle: 'Carregando documento e áudio neural',
+    loaderSubtitle:
+      'Tudo é preparado antes no seu navegador para que a leitura e o áudio rodem limpos e sem travamentos.',
+    loaderStepScan: '1. Leitura e análise de layout',
+    loaderStepScanExplain:
+      'Extraindo todas as páginas, colunas, títulos e tabelas na memória local — nada sai do aparelho.',
+    loaderStepVoice: '2. Carregando voz neural local',
+    loaderStepVoiceExplain:
+      'Baixada 1 única vez do Hugging Face e salva no cache do navegador para próximas aberturas.',
+    loaderStepBuffer: '3. Preparando buffer inicial de áudio',
+    loaderStepBufferExplain:
+      'Gerando as primeiras frases antes de abrir para o Play começar na hora e sem engasgos.',
+    loaderStepPending: 'Aguardando etapa anterior…',
     loaderStepDone: 'Pronto',
     loaderStepSkipped: 'Sob demanda',
     loaderCancel: 'Cancelar',
@@ -379,7 +407,7 @@ const MESSAGES = {
     tooltipSpeed:
       'Mude a velocidade ao vivo entre 0,5× e 4,0× preservando o tom natural da voz, sem precisar gerar o áudio novamente.',
     tooltipVoice:
-      'Escolha idioma e voz neural. O Kokoro 82M traz Português do Brasil e Inglês com destaque exato palavra por palavra; o Supertonic 3 suporta 31 idiomas.',
+      'Escolha o idioma e a voz neural. O Rápido PT-BR traz 4 vozes brasileiras naturais em 48 kHz (Clara, Marina, Bruno e Lucas) sem baixar nada extra ao trocar entre elas; Supertonic 3 e Kokoro 82M atendem Inglês e vozes extras.',
     tooltipSkip:
       'Pule notas de rodapé, citações [1, 2], URLs ou fórmulas, e escolha como tabelas e figuras devem ser lidas.',
     // About page
@@ -414,8 +442,8 @@ const MESSAGES = {
       'about-voices': {
         title: 'Vozes Neurais e Idiomas',
         body: [
-          'O Kokoro 82M (Apache-2.0, ~86 MB WASM / ~163 MB WebGPU) é a voz padrão para Português do Brasil (Dora, Alex e Santa) e opção para Inglês americano e britânico (Heart, Bella, Sarah, Adam, Michael, Emma, George). Usa fonemização pura em JavaScript sob licença MIT (zero GPL) e retorna durações nativas por token para destaque preciso palavra por palavra.',
-          'O Supertonic 3 (Open RAIL-M, ~200–207 MB) cobre 31 idiomas com 10 vozes (F1–F5, M1–M5). Como o português dele tem sotaque europeu, o Kokoro 82M em pt-BR é selecionado automaticamente para documentos em português.',
+          'O Rápido PT-BR (Apache-2.0, ~211 MB salvos no cache uma única vez) é o motor padrão para Português do Brasil, treinado do zero para pronúncia brasileira autêntica em 48 kHz com destaque exato palavra por palavra. Todas as 4 vozes (Clara, Marina, Bruno e Lucas) usam o mesmo modelo em cache — trocar entre elas é instantâneo e não baixa nada novo.',
+          'O Supertonic 3 (Open RAIL-M, ~200–207 MB) é o padrão para Inglês e suporta 31 idiomas (F1–F5, M1–M5). O Kokoro 82M (Apache-2.0, ~86 MB WASM) também fica disponível como alternativa leve para Inglês (Heart, Bella, Sarah, Adam, Michael, Emma, George) e Português compacto.',
         ],
       },
       'about-playback': {
@@ -443,7 +471,7 @@ const MESSAGES = {
         title: 'WebGPU vs. WASM, Modelos e Licenças Open-Source',
         body: [
           'O motor WebGPU executa os modelos ONNX na GPU para análise de layout e síntese de voz muito mais rápidas. Quando WebGPU não está disponível, o app usa automaticamente WebAssembly (WASM SIMD) hospedado localmente com política rígida de segurança (CSP) e zero scripts de CDN.',
-          'O código do app é licença MIT sem dependências GPL. Os modelos locais usam licenças abertas: Docling Heron (Apache-2.0 / MIT int8), Kokoro 82M (Apache-2.0), Supertonic 3 (BigScience Open RAIL-M) e Qwen3.5-0.8B opcional (Apache-2.0).',
+          'O código do app é licença MIT sem dependências GPL. Os modelos locais usam licenças abertas: Docling Heron (Apache-2.0 / MIT int8), Rápido PT-BR (Apache-2.0), Kokoro 82M (Apache-2.0), Supertonic 3 (BigScience Open RAIL-M) e Qwen3.5-0.8B opcional (Apache-2.0).',
         ],
       },
     },

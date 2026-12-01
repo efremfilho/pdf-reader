@@ -34,8 +34,8 @@ export interface SynthesisQueueCallbacks {
   onError?: (err: Error) => void;
 }
 
-const DEFAULT_LOOKAHEAD_SEC = 75;
-const INITIAL_PREBUFFER_SEC = 28;
+const DEFAULT_LOOKAHEAD_SEC = 90;
+const INITIAL_PREBUFFER_SEC = 45;
 const MAX_CACHED_CLIPS = 250;
 
 function hashTextFnv1a(str: string): string {
@@ -109,6 +109,22 @@ export class SynthesisQueue {
     return out;
   }
 
+  getBufferedAheadStats(
+    fromIndex: number,
+    includeCurrent: boolean,
+  ): { count: number; durationSec: number } {
+    const start = includeCurrent ? fromIndex : fromIndex + 1;
+    let count = 0;
+    let durationSec = 0;
+    for (let i = Math.max(0, start); i < this.queue.length; i++) {
+      const hit = this.cache.get(this.makeContentKey(this.queue[i]!.spokenText));
+      if (!hit) break;
+      count++;
+      durationSec += hit.durationSec;
+    }
+    return { count, durationSec };
+  }
+
   setQueue(queue: ReadingQueueItem[], lang: string, voice: string): void {
     this.queue = queue;
     this.sentenceById.clear();
@@ -119,8 +135,12 @@ export class SynthesisQueue {
     this.lang = lang;
     this.voice = voice;
     if (voiceOrLangChanged) {
+      this.running = false;
       this.generation++;
+      this.priorityKey = null;
+      this.engine.cancelPending?.();
       this.rejectAllWaiters(new Error('Voice or language changed'));
+      return;
     }
     if (this.running) {
       this.kickPump();
@@ -128,7 +148,7 @@ export class SynthesisQueue {
   }
 
   /**
-   * Moves the lookahead anchor to `index` with full playback lookahead (~75s).
+   * Moves the lookahead anchor to `index` with full playback lookahead (~90s).
    */
   focusAt(index: number): void {
     const clamped = Math.max(0, Math.min(Math.max(0, this.queue.length - 1), index));
@@ -142,8 +162,8 @@ export class SynthesisQueue {
   }
 
   /**
-   * Gently streams the first ~28 seconds of audio in the background right after
-   * a document opens so the initial sentences are ready before Play is pressed.
+   * Gently streams up to ~45 seconds of audio in the background once the document
+   * is ready so playback starts smoothly and has real buffer runway.
    */
   startInitialPrebuffer(index = 0): void {
     const clamped = Math.max(0, Math.min(Math.max(0, this.queue.length - 1), index));
@@ -153,15 +173,58 @@ export class SynthesisQueue {
     this.kickPump();
   }
 
+  /**
+   * Deterministically pre-synthesizes the first `maxClips` sentences (or until
+   * `targetSec` seconds of real speech are buffered in RAM) during upfront
+   * loading, reporting exact progress after each clip.
+   */
+  async prebufferRange(
+    startIndex: number,
+    maxClips: number,
+    targetSec: number,
+    onStep?: (doneCount: number, plannedCount: number, bufferedSec: number) => void,
+    shouldAbort?: () => boolean,
+  ): Promise<SynthesizedClip | null> {
+    if (this.queue.length === 0) return null;
+    const start = Math.max(0, Math.min(this.queue.length - 1, startIndex));
+    const planned = Math.min(maxClips, this.queue.length - start);
+    const prevLookahead = this.activeLookaheadSec;
+    this.activeLookaheadSec = 0; // Only synthesize explicitly requested clips during prebufferRange.
+    let firstClip: SynthesizedClip | null = null;
+    let totalSec = 0;
+
+    try {
+      for (let offset = 0; offset < planned; offset++) {
+        if (shouldAbort?.()) break;
+        const idx = start + offset;
+        onStep?.(offset, planned, totalSec);
+        const clip = await this.ensureAt(idx);
+        if (offset === 0) firstClip = clip;
+        totalSec += clip.durationSec;
+        onStep?.(offset + 1, planned, totalSec);
+        if (totalSec >= targetSec) {
+          break;
+        }
+      }
+    } finally {
+      this.running = false;
+      this.activeLookaheadSec = prevLookahead;
+    }
+    return firstClip;
+  }
+
   pauseLookahead(): void {
     this.running = false;
     this.generation++;
+    this.priorityKey = null;
+    this.engine.cancelPending?.();
   }
 
   clearAll(): void {
     this.running = false;
     this.generation++;
     this.priorityKey = null;
+    this.engine.cancelPending?.();
     this.sentenceById.clear();
     this.rejectAllWaiters(new Error('Synthesis queue cleared'));
     for (const key of this.cache.keys()) {
@@ -327,10 +390,19 @@ export class SynthesisQueue {
         }
       } catch (err) {
         const error = err instanceof Error ? err : new Error(String(err));
+        const isStaleOrCancelled =
+          error.message === 'Synthesis cancelled' ||
+          genAtStart !== this.generation ||
+          lang !== this.lang ||
+          voice !== this.voice;
         const waiting = this.waiters.get(key);
         if (waiting) {
           this.waiters.delete(key);
           for (const w of waiting) w.reject(error);
+        }
+        if (isStaleOrCancelled) {
+          if (this.running) continue;
+          return;
         }
         this.callbacks.onError?.(error);
         return;

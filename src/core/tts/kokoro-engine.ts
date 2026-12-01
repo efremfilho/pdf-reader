@@ -170,6 +170,10 @@ export class KokoroTtsEngine implements TtsEngine {
     };
   }
 
+  cancelPending(): void {
+    this.adapter?.cancelPending?.();
+  }
+
   dispose(): void {
     this.loaded = false;
     this.loadPromise = null;

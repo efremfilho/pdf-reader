@@ -44,6 +44,8 @@ export interface TtsEngine {
   sampleRateForVoice?(voice?: string): number;
   voices(lang: string): TtsVoiceInfo[];
   synthesize(text: string, options: TtsSynthesizeOptions): Promise<TtsSynthesisResult>;
+  /** Drops stale queued synthesis jobs in workers (e.g. on voice switch or seek). */
+  cancelPending?(): void;
   dispose(): void;
 }
 

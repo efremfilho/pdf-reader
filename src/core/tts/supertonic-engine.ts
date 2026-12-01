@@ -39,6 +39,7 @@ export interface SupertonicWorkerAdapter {
     rtf: number;
     wordTimings?: Array<{ word: string; startSec: number; endSec: number }>;
   }>;
+  cancelPending?(): void;
   terminate(): void;
 }
 
@@ -152,6 +153,10 @@ export class SupertonicTtsEngine implements TtsEngine {
       rtf: res.rtf,
       wordTimings: res.wordTimings,
     };
+  }
+
+  cancelPending(): void {
+    this.adapter?.cancelPending?.();
   }
 
   dispose(): void {

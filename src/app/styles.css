@@ -1378,8 +1378,8 @@ button:disabled {
 
 .unified-loader-steps {
   width: 100%;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  display: flex;
+  flex-direction: column;
   gap: 8px;
   text-align: left;
 }
@@ -1387,11 +1387,21 @@ button:disabled {
 .loader-step-chip {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 9px 10px;
-  border-radius: 9px;
+  gap: 9px;
+  padding: 9px 11px;
+  border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--bg);
+  transition: border-color 180ms ease, background-color 180ms ease;
+}
+
+.loader-step-active {
+  border-color: var(--accent);
+  background: var(--info-bg);
+}
+
+.loader-step-pending {
+  opacity: 0.68;
 }
 
 .loader-step-done {
@@ -1405,25 +1415,66 @@ button:disabled {
   line-height: 1.2;
   flex-shrink: 0;
   font-weight: 700;
+  margin-top: 1px;
+}
+
+.loader-step-spin {
+  animation: loader-spin 0.9s linear infinite;
+}
+
+@keyframes loader-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .loader-step-text {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
+  flex: 1;
   font-size: 0.76rem;
 }
 
-.loader-step-text strong {
-  font-size: 0.78rem;
+.loader-step-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
 }
 
-.loader-step-text span {
-  opacity: 0.88;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.loader-step-text strong {
+  font-size: 0.79rem;
+}
+
+.loader-step-status {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.loader-step-done .loader-step-status {
+  color: var(--ok-text);
+}
+
+.loader-step-pending .loader-step-status {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.loader-step-explain {
+  margin: 0;
+  font-size: 0.72rem;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.loader-step-done .loader-step-explain {
+  color: inherit;
+  opacity: 0.85;
 }
 
 .unified-loader-actions {

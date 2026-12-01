@@ -478,6 +478,19 @@ async function handleRequest(req: TtsWorkerRequest): Promise<void> {
 }
 
 let requestChain = Promise.resolve();
+let cancelEpoch = 0;
 self.onmessage = (event: MessageEvent<TtsWorkerRequest>) => {
-  requestChain = requestChain.then(() => handleRequest(event.data));
+  const req = event.data;
+  if (req.type === 'tts:cancel-pending') {
+    cancelEpoch++;
+    return;
+  }
+  const enqueuedEpoch = cancelEpoch;
+  requestChain = requestChain.then(() => {
+    if (req.type === 'tts:synthesize' && enqueuedEpoch !== cancelEpoch) {
+      post({ id: req.id, type: 'error', message: 'Synthesis cancelled' });
+      return;
+    }
+    return handleRequest(req);
+  });
 };

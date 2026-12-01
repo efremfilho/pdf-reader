@@ -358,6 +358,19 @@ async function handleSupertonicRequest(req: TtsWorkerRequest): Promise<void> {
 }
 
 let supertonicChain = Promise.resolve();
+let supertonicCancelEpoch = 0;
 self.onmessage = (event: MessageEvent<TtsWorkerRequest>) => {
-  supertonicChain = supertonicChain.then(() => handleSupertonicRequest(event.data));
+  const req = event.data;
+  if (req.type === 'tts:cancel-pending') {
+    supertonicCancelEpoch++;
+    return;
+  }
+  const enqueuedEpoch = supertonicCancelEpoch;
+  supertonicChain = supertonicChain.then(() => {
+    if (req.type === 'tts:synthesize' && enqueuedEpoch !== supertonicCancelEpoch) {
+      post({ id: req.id, type: 'error', message: 'Synthesis cancelled' });
+      return;
+    }
+    return handleSupertonicRequest(req);
+  });
 };

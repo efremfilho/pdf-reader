@@ -6,6 +6,7 @@
 import type { PdfExtractionAdapter } from '../core/document-pipeline.ts';
 import type { AudioEncoderAdapter } from '../core/export/audio-exporter.ts';
 import type { KokoroWorkerAdapter } from '../core/tts/kokoro-engine.ts';
+import type { RapidoWorkerAdapter } from '../core/tts/rapido-engine.ts';
 import type { SupertonicWorkerAdapter } from '../core/tts/supertonic-engine.ts';
 import type { BBox, PageExtract } from '../core/types.ts';
 import type { VlmWorkerAdapter } from '../core/visual/vlm-summarizer.ts';
@@ -97,6 +98,15 @@ class RpcWorker<TReq extends { id: number }, TRes extends { id: number; type: st
         reject(err instanceof Error ? err : new Error(String(err)));
       }
     });
+  }
+
+  fireAndForget(request: TReq): void {
+    if (this.fatalError) return;
+    try {
+      this.worker.postMessage(request);
+    } catch {
+      // ignore if worker is already terminating
+    }
   }
 
   terminate(): void {
@@ -273,6 +283,7 @@ export function createSupertonicWorkerClient(): SupertonicWorkerAdapter {
         wordTimings: res.wordTimings,
       };
     },
+    cancelPending: () => rpc.fireAndForget({ id: makeId(), type: 'tts:cancel-pending' }),
     terminate: () => rpc.terminate(),
   };
 }
@@ -322,6 +333,58 @@ export function createKokoroWorkerClient(): KokoroWorkerAdapter {
         wordTimings: res.wordTimings,
       };
     },
+    cancelPending: () => rpc.fireAndForget({ id: makeId(), type: 'tts:cancel-pending' }),
+    terminate: () => rpc.terminate(),
+  };
+}
+
+export function createRapidoWorkerClient(): RapidoWorkerAdapter {
+  const rpc = new RpcWorker<TtsWorkerRequest, TtsWorkerResponse>(
+    () =>
+      new Worker(new URL('../core/workers/rapido.worker.ts', import.meta.url), {
+        type: 'module',
+      }),
+  );
+  return {
+    async init(backend: 'webgpu' | 'wasm', onProgress?: (p: ProgressPayload) => void) {
+      const res = await rpc.call(
+        { id: makeId(), type: 'tts:init', backend, appBaseUrl: getAppBaseUrl() },
+        [],
+        onProgress,
+      );
+      if (res.type !== 'tts:ready') {
+        throw new Error('Unexpected response to Rápido tts:init');
+      }
+      return {
+        actualBackend: res.actualBackend,
+        dtypeDescription: res.dtypeDescription,
+        downloadBytes: res.downloadBytes,
+        loadMs: res.loadMs,
+      };
+    },
+    async synthesize(text: string, lang: string, voice = '0', numInferenceSteps = 4) {
+      const res = await rpc.call({
+        id: makeId(),
+        type: 'tts:synthesize',
+        text,
+        lang,
+        voice,
+        numInferenceSteps,
+        speed: 1.0,
+      });
+      if (res.type !== 'tts:audio') {
+        throw new Error('Unexpected response to Rápido tts:synthesize');
+      }
+      return {
+        pcm: new Float32Array(res.pcm),
+        sampleRate: res.sampleRate,
+        audioDurationSec: res.audioDurationSec,
+        synthMs: res.synthMs,
+        rtf: res.rtf,
+        wordTimings: res.wordTimings,
+      };
+    },
+    cancelPending: () => rpc.fireAndForget({ id: makeId(), type: 'tts:cancel-pending' }),
     terminate: () => rpc.terminate(),
   };
 }

@@ -67,6 +67,28 @@ export const KOKORO_MODEL = {
   },
 } as const;
 
+export const RAPIDO_MODEL = {
+  repoId: 'Phoonnx/phoonnx-rapido',
+  upstreamRepoId: 'edwixx/rapido-tts',
+  license: 'Apache-2.0',
+  sampleRate: 48_000,
+  hopLength: 1920,
+  files: {
+    config: 'edwixx__rapido-tts-int8/config.json',
+    aligner: 'edwixx__rapido-tts-int8/aligner.onnx',
+    textEncoder: 'edwixx__rapido-tts-int8/text_encoder.onnx',
+    flowModel: 'edwixx__rapido-tts-int8/model.onnx',
+    decoder: 'edwixx__rapido-tts-int8/decoder.onnx',
+  },
+  fileSizes: {
+    aligner: 2_448_855,
+    textEncoder: 18_700_302,
+    flowModel: 16_087_848,
+    decoder: 183_293_059,
+  },
+  approxBytes: 220_530_064,
+} as const;
+
 export const VLM_MODEL = {
   repoId: 'onnx-community/Qwen3.5-0.8B-ONNX-OPT',
   upstreamRepoId: 'Qwen/Qwen3.5-0.8B',

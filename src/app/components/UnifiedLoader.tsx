@@ -4,25 +4,68 @@ export interface UnifiedLoaderProps {
   documentName: string;
   scanDone: boolean;
   scanDetail: string;
-  voiceDone: boolean;
+  voiceModelDone: boolean;
+  voiceModelActive: boolean;
   voiceSkipped: boolean;
-  voiceDetail: string;
+  voiceModelDetail: string;
+  audioBufferDone: boolean;
+  audioBufferActive: boolean;
+  audioBufferDetail: string;
   overallPercent: number | null;
   messages: UiMessages;
   onCancel: () => void;
+}
+
+function StepIcon({ state }: { state: 'done' | 'active' | 'pending' }) {
+  if (state === 'done') {
+    return (
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+        <path
+          d="M3.5 8.5l3 3 6-6.5"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  if (state === 'active') {
+    return (
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" className="loader-step-spin">
+        <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.8" opacity="0.25" />
+        <path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+      <circle cx="8" cy="8" r="4" stroke="currentColor" strokeWidth="1.5" opacity="0.45" />
+    </svg>
+  );
 }
 
 export function UnifiedLoader({
   documentName,
   scanDone,
   scanDetail,
-  voiceDone,
+  voiceModelDone,
+  voiceModelActive,
   voiceSkipped,
-  voiceDetail,
+  voiceModelDetail,
+  audioBufferDone,
+  audioBufferActive,
+  audioBufferDetail,
   overallPercent,
   messages,
   onCancel,
 }: UnifiedLoaderProps) {
+  const step1State: 'done' | 'active' | 'pending' = scanDone ? 'done' : 'active';
+  const step2State: 'done' | 'active' | 'pending' =
+    voiceModelDone || voiceSkipped ? 'done' : voiceModelActive ? 'active' : 'pending';
+  const step3State: 'done' | 'active' | 'pending' =
+    audioBufferDone || voiceSkipped ? 'done' : audioBufferActive ? 'active' : 'pending';
+
   return (
     <section
       className="unified-loader-stage"
@@ -50,7 +93,6 @@ export function UnifiedLoader({
                 className="loader-page-bg"
                 strokeWidth="2"
               />
-              {/* Folded corner accent */}
               <path
                 d="M64 12v14a4 4 0 0 0 4 4h14"
                 className="loader-page-fold"
@@ -58,13 +100,11 @@ export function UnifiedLoader({
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
-              {/* Document lines that light up as the scanner passes */}
               <rect x="24" y="28" width="28" height="5" rx="2.5" className="loader-line loader-line-1" />
               <rect x="24" y="41" width="48" height="4.5" rx="2.25" className="loader-line loader-line-2" />
               <rect x="24" y="53" width="44" height="4.5" rx="2.25" className="loader-line loader-line-3" />
               <rect x="24" y="65" width="48" height="4.5" rx="2.25" className="loader-line loader-line-4" />
               <rect x="24" y="77" width="34" height="4.5" rx="2.25" className="loader-line loader-line-5" />
-              {/* Sweeping scanner glow + beam */}
               <g className="loader-scan-beam">
                 <rect x="16" y="20" width="64" height="14" rx="4" className="loader-beam-glow" />
                 <line
@@ -129,52 +169,62 @@ export function UnifiedLoader({
           )}
         </div>
 
-        {/* Joint stage checklist: Page Scan + Neural Voice */}
+        {/* 3 transparent explanatory stages: Document -> Neural Voice -> Audio Buffer */}
         <div className="unified-loader-steps">
-          <div className={`loader-step-chip ${scanDone ? 'loader-step-done' : 'loader-step-active'}`}>
+          <div className={`loader-step-chip loader-step-${step1State}`}>
             <span className="loader-step-icon" aria-hidden="true">
-              {scanDone ? (
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-                  <path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              ) : (
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-                  <rect x="3" y="2" width="10" height="12" rx="2" stroke="currentColor" strokeWidth="1.5" />
-                  <path d="M5.5 6h5M5.5 9h3.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-                </svg>
-              )}
+              <StepIcon state={step1State} />
             </span>
             <div className="loader-step-text">
-              <strong>{messages.loaderStepScan}</strong>
-              <span>{scanDone ? messages.loaderStepDone : scanDetail}</span>
+              <div className="loader-step-row">
+                <strong>{messages.loaderStepScan}</strong>
+                <span className="loader-step-status">
+                  {scanDone ? messages.loaderStepDone : scanDetail}
+                </span>
+              </div>
+              <p className="loader-step-explain">{messages.loaderStepScanExplain}</p>
             </div>
           </div>
 
-          <div
-            className={`loader-step-chip ${
-              voiceDone || voiceSkipped ? 'loader-step-done' : 'loader-step-active'
-            }`}
-          >
+          <div className={`loader-step-chip loader-step-${step2State}`}>
             <span className="loader-step-icon" aria-hidden="true">
-              {voiceDone || voiceSkipped ? (
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-                  <path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              ) : (
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-                  <path d="M3 9V7M6 11V5M9 12.5v-9M12 10.5v-5M14.5 9V7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-                </svg>
-              )}
+              <StepIcon state={step2State} />
             </span>
             <div className="loader-step-text">
-              <strong>{messages.loaderStepVoice}</strong>
-              <span>
-                {voiceSkipped
-                  ? messages.loaderStepSkipped
-                  : voiceDone
-                    ? messages.loaderStepDone
-                    : voiceDetail}
-              </span>
+              <div className="loader-step-row">
+                <strong>{messages.loaderStepVoice}</strong>
+                <span className="loader-step-status">
+                  {voiceSkipped
+                    ? messages.loaderStepSkipped
+                    : voiceModelDone
+                      ? messages.loaderStepDone
+                      : voiceModelActive
+                        ? voiceModelDetail
+                        : messages.loaderStepPending}
+                </span>
+              </div>
+              <p className="loader-step-explain">{messages.loaderStepVoiceExplain}</p>
+            </div>
+          </div>
+
+          <div className={`loader-step-chip loader-step-${step3State}`}>
+            <span className="loader-step-icon" aria-hidden="true">
+              <StepIcon state={step3State} />
+            </span>
+            <div className="loader-step-text">
+              <div className="loader-step-row">
+                <strong>{messages.loaderStepBuffer}</strong>
+                <span className="loader-step-status">
+                  {voiceSkipped
+                    ? messages.loaderStepSkipped
+                    : audioBufferDone
+                      ? messages.loaderStepDone
+                      : audioBufferActive
+                        ? audioBufferDetail
+                        : messages.loaderStepPending}
+                </span>
+              </div>
+              <p className="loader-step-explain">{messages.loaderStepBufferExplain}</p>
             </div>
           </div>
         </div>
