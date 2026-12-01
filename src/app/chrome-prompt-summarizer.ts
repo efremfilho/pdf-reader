@@ -47,6 +47,14 @@ export interface ChromeLanguageModelStatic {
   }): Promise<ChromeLanguageModelSession>;
 }
 
+/**
+ * Languages currently supported by Chrome's built-in `LanguageModel` (Prompt API).
+ * Checking this before calling `LanguageModel.availability()` prevents Chrome from
+ * logging an "Unsupported LanguageModel API languages were specified" console error
+ * on Portuguese documents until Chrome ships `pt` support.
+ */
+const SUPPORTED_CHROME_PROMPT_LANGS: ReadonlySet<string> = new Set(['en', 'es', 'ja', 'de', 'fr']);
+
 function getLanguageModelApi(): ChromeLanguageModelStatic | null {
   const g = globalThis as unknown as { LanguageModel?: ChromeLanguageModelStatic };
   if (!g.LanguageModel || typeof g.LanguageModel.availability !== 'function') {
@@ -73,6 +81,10 @@ export class ChromePromptVisualSummarizer implements VisualSummarizer {
   async isAvailable(lang: 'pt' | 'en'): Promise<boolean> {
     const cached = this.availabilityCache.get(lang);
     if (cached !== undefined) return cached;
+    if (!SUPPORTED_CHROME_PROMPT_LANGS.has(lang)) {
+      this.availabilityCache.set(lang, false);
+      return false;
+    }
     const api = getLanguageModelApi();
     if (!api) return false;
     try {

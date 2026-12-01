@@ -60,6 +60,7 @@ const MESSAGES = {
     exportingAudioFinalizing: (fmt: string) => `Finalizing ${fmt.toUpperCase()}…`,
     exportAudioDone: (fmt: string, sec: number) =>
       `Audio exported (${fmt.toUpperCase()}, ${sec.toFixed(1)} s).`,
+    exportAudioSaveFile: (fmt: string) => `Save ${fmt.toUpperCase()}`,
     exportAudioWavFallback: 'MP3 encoder unavailable; exported as WAV instead.',
     cancelExport: 'Cancel',
     settings: 'Settings',
@@ -289,6 +290,7 @@ const MESSAGES = {
     exportingAudioFinalizing: (fmt: string) => `Finalizando ${fmt.toUpperCase()}…`,
     exportAudioDone: (fmt: string, sec: number) =>
       `Áudio exportado (${fmt.toUpperCase()}, ${sec.toFixed(1)} s).`,
+    exportAudioSaveFile: (fmt: string) => `Salvar ${fmt.toUpperCase()}`,
     exportAudioWavFallback: 'Codificador MP3 indisponível; exportado em WAV.',
     cancelExport: 'Cancelar',
     settings: 'Ajustes',

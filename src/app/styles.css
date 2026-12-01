@@ -440,6 +440,18 @@ a:focus-visible,
   color: var(--ok-text);
 }
 
+.banner-ok-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.banner-ok-row a {
+  text-decoration: none;
+}
+
 .export-banner-row {
   display: flex;
   align-items: center;

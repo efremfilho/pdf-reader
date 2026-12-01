@@ -27,12 +27,15 @@ export interface PdfExtractionAdapter {
 
 export interface DocumentPipelineCallbacks {
   onPageReady: (doc: Doc) => void;
+  onPageProgress?: (donePages: number, totalPages: number) => void;
   onStatus?: (message: string) => void;
 }
 
 export interface DocumentPipelineOptions {
   renderScale?: number;
   includePagePng?: boolean;
+  /** Skip intermediate O(N^2) document re-assemblies when waiting for full document scan upfront. */
+  deferFinalAssembly?: boolean;
   signal?: AbortSignal;
 }
 
@@ -54,12 +57,18 @@ export async function runIncrementalDocumentPipeline(
 ): Promise<Doc> {
   const renderScale = options.renderScale ?? 2.0;
   const includePagePng = options.includePagePng ?? true;
+  const deferFinalAssembly = options.deferFinalAssembly ?? false;
   const signal = options.signal;
 
   const bytes = await source.readBytes();
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
   const pageCount = await pdf.open(bytes);
+  // For large books/reports (> 20 pages), cap rasterization scale to 1.25x (still > Heron's
+  // 640x640 input) and skip storing debug full-page PNGs to save ~3x scan time and ~50 MB RAM.
+  const effectiveScale = pageCount > 20 ? Math.min(renderScale, 1.25) : renderScale;
+  const effectiveIncludePng = pageCount > 20 ? false : includePagePng;
+
   const pages: PageExtract[] = [];
   const regionsPerPage: LayoutRegion[][] = [];
   const cropCache = new Map<string, Uint8Array>();
@@ -82,7 +91,7 @@ export async function runIncrementalDocumentPipeline(
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
       callbacks.onStatus?.(`Extracting page ${pageNumber} of ${pageCount}…`);
-      const extracted = await pdf.extractPage(pageNumber, renderScale, includePagePng);
+      const extracted = await pdf.extractPage(pageNumber, effectiveScale, effectiveIncludePng);
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
       callbacks.onStatus?.(`Analyzing layout on page ${pageNumber} of ${pageCount}…`);
@@ -96,7 +105,7 @@ export async function runIncrementalDocumentPipeline(
         .map((r) => ({ key: cropKey(extracted.pageIndex, r.bbox), bbox: r.bbox }));
 
       if (visualBoxes.length > 0) {
-        const crops = await pdf.cropRegions(pageNumber, renderScale, visualBoxes);
+        const crops = await pdf.cropRegions(pageNumber, effectiveScale, visualBoxes);
         for (const [k, png] of crops) {
           cropCache.set(k, png);
         }
@@ -104,17 +113,19 @@ export async function runIncrementalDocumentPipeline(
 
       // Free the heavy uncompressed RGBA buffer once layout detection and cropping are complete.
       extracted.rgba = undefined;
+      callbacks.onPageProgress?.(pageNumber, pageCount);
 
       const scannedStop =
         pages.reduce((sum, p) => sum + p.textItems.reduce((s, it) => s + it.text.trim().length, 0), 0) < 20 &&
         pageNumber >= Math.min(pageCount, 3);
 
       const now = performance.now();
-      const shouldEmit =
-        pageNumber <= 2 ||
-        pageNumber === pageCount ||
-        scannedStop ||
-        now - lastEmitTime >= 500;
+      const shouldEmit = deferFinalAssembly
+        ? pageNumber === pageCount || scannedStop
+        : pageNumber <= 2 ||
+          pageNumber === pageCount ||
+          scannedStop ||
+          now - lastEmitTime >= 500;
 
       if (shouldEmit) {
         latestDoc = await assembleDocument(

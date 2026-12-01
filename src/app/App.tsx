@@ -148,6 +148,9 @@ export function App() {
   const [source, setSource] = useState<DocumentSource | null>(null);
   const [doc, setDoc] = useState<Doc | null>(null);
   const [docScanComplete, setDocScanComplete] = useState(false);
+  const [scanPagesProgress, setScanPagesProgress] = useState<{ done: number; total: number } | null>(
+    null,
+  );
   const [voicePrepState, setVoicePrepState] = useState<VoicePrepState>('idle');
   const [statusMessage, setStatusMessage] = useState('');
   const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
@@ -162,6 +165,11 @@ export function App() {
   const [exportScope, setExportScope] = useState<AudioExportScope>('all');
   const [exportProgress, setExportProgress] = useState<AudioExportProgress | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [readyExportDownload, setReadyExportDownload] = useState<{
+    url: string;
+    filename: string;
+    format: 'mp3' | 'wav';
+  } | null>(null);
 
   const [vlmOptIn, setVlmOptIn] = useState(false);
   const [activeSummarizerId, setActiveSummarizerId] = useState<VisualSummarizerId>('caption-only');
@@ -303,10 +311,16 @@ export function App() {
     return `${source?.id ?? ''}:${doc.language}:${visualKeys}`;
   }, [doc, source?.id]);
 
-  // Run background visual summarization ahead of reading position.
+  // Run background visual summarization only after upfront document + audio loading completes.
   useEffect(() => {
     const activeDoc = docRef.current;
-    if (!visualSummaryTrigger || !activeDoc || activeDoc.isScanned || skipOptions.visualsMode !== 'summary') {
+    if (
+      !isDocumentReady ||
+      !visualSummaryTrigger ||
+      !activeDoc ||
+      activeDoc.isScanned ||
+      skipOptions.visualsMode !== 'summary'
+    ) {
       return;
     }
     const hasPendingVisuals = activeDoc.blocks.some(
@@ -392,7 +406,7 @@ export function App() {
     return () => {
       controller.abort();
     };
-  }, [backend, refreshCacheInfo, skipOptions.visualsMode, visualSummaryTrigger, vlmOptIn]);
+  }, [backend, isDocumentReady, refreshCacheInfo, skipOptions.visualsMode, visualSummaryTrigger, vlmOptIn]);
 
   const ensurePlayer = useCallback((): SynchronizedAudioPlayer => {
     if (playerRef.current && playerBackendRef.current === backend) {
@@ -538,6 +552,13 @@ export function App() {
     playerBackendRef.current = null;
   }, []);
 
+  const clearReadyExportDownload = useCallback(() => {
+    setReadyExportDownload((prev) => {
+      if (prev) URL.revokeObjectURL(prev.url);
+      return null;
+    });
+  }, []);
+
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
@@ -550,6 +571,14 @@ export function App() {
       vlmSummarizerRef.current?.dispose();
     };
   }, [disposePlayer, terminateHeronWorker, terminatePdfWorker]);
+
+  useEffect(() => {
+    return () => {
+      if (readyExportDownload) {
+        URL.revokeObjectURL(readyExportDownload.url);
+      }
+    };
+  }, [readyExportDownload]);
 
   const handleOpenAbout = useCallback(
     (section?: AboutSectionId) => {
@@ -701,8 +730,11 @@ export function App() {
       setFallbackWarning(null);
       setDownloadPercent(null);
       setDocScanComplete(false);
+      setScanPagesProgress(null);
       setVoicePrepState(shouldPrewarmVoice ? 'pending' : 'skipped');
       setStatusMessage('');
+      setExportNotice(null);
+      clearReadyExportDownload();
       setPlayerState({ ...INITIAL_PLAYER_STATE, speed });
 
       const pdfClient = pdfClientRef.current ?? createPdfWorkerClient();
@@ -760,7 +792,7 @@ export function App() {
 
         if (controller.signal.aborted) return;
 
-        await runIncrementalDocumentPipeline(
+        const finalDoc = await runIncrementalDocumentPipeline(
           nextSource,
           pdfClient,
           analyzer,
@@ -779,16 +811,29 @@ export function App() {
                 });
               }
             },
+            onPageProgress: (done, total) => {
+              if (!controller.signal.aborted) {
+                setScanPagesProgress({ done, total });
+              }
+            },
             onStatus: (msg) => {
               if (!controller.signal.aborted) {
                 setStatusMessage(msg);
               }
             },
           },
-          { renderScale: 2.0, includePagePng: true, signal: controller.signal },
+          {
+            renderScale: 2.0,
+            includePagePng: true,
+            deferFinalAssembly: true,
+            signal: controller.signal,
+          },
         );
 
         if (!controller.signal.aborted) {
+          // Default long PDFs (> 3 pages, e.g. 60-page newspapers or 120-page theses) to
+          // 'page' export so clicking Download Audio completes in ~15–30s instead of hours.
+          setExportScope(finalDoc.pageCount > 3 ? 'page' : 'all');
           setDocScanComplete(true);
         }
       } catch (err) {
@@ -841,6 +886,7 @@ export function App() {
     setSource(null);
     setDoc(null);
     setDocScanComplete(false);
+    setScanPagesProgress(null);
     setVoicePrepState('idle');
     setStatusMessage('');
     setDownloadPercent(null);
@@ -848,6 +894,7 @@ export function App() {
     setErrorMessage(null);
     setExportProgress(null);
     setExportNotice(null);
+    clearReadyExportDownload();
     setVlmProgressText(null);
     setVlmDownloadPercent(null);
     setDrawerOpen(false);
@@ -899,7 +946,7 @@ export function App() {
     window.setTimeout(() => setCopied(false), 1800);
   }, [doc]);
 
-  const triggerEphemeralDownload = useCallback((blob: Blob, filename: string) => {
+  const triggerEphemeralDownload = useCallback((blob: Blob, filename: string, keepUrl = false): string => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -907,7 +954,10 @@ export function App() {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (!keepUrl) {
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    }
+    return url;
   }, []);
 
   const handleDownloadMarkdown = useCallback(() => {
@@ -947,6 +997,7 @@ export function App() {
     exportAbortRef.current = controller;
     setErrorMessage(null);
     setExportNotice(null);
+    clearReadyExportDownload();
 
     const player = ensurePlayer();
     player.pause();
@@ -1001,10 +1052,9 @@ export function App() {
       });
 
       const filename = buildExportFilename(exportBaseName, result.format);
-      triggerEphemeralDownload(
-        new Blob([result.audioBuffer], { type: result.mimeType }),
-        filename,
-      );
+      const blob = new Blob([result.audioBuffer], { type: result.mimeType });
+      const persistentUrl = triggerEphemeralDownload(blob, filename, true);
+      setReadyExportDownload({ url: persistentUrl, filename, format: result.format });
       void refreshCacheInfo();
       setExportNotice(
         result.format === 'wav' && result.fallbackReason
@@ -1089,6 +1139,8 @@ export function App() {
     let scanFrac = 0;
     if (docScanComplete) {
       scanFrac = 1;
+    } else if (scanPagesProgress && scanPagesProgress.total > 0) {
+      scanFrac = Math.min(0.98, scanPagesProgress.done / scanPagesProgress.total);
     } else if (doc && doc.pageCount > 0) {
       scanFrac = Math.min(0.98, doc.processedPages / doc.pageCount);
     } else if (downloadPercent !== null && downloadPercent > 0) {
@@ -1129,6 +1181,7 @@ export function App() {
     playerState.modelDownloadPercent,
     playerState.prebufferCurrent,
     playerState.prebufferTotal,
+    scanPagesProgress,
     voiceEngineLoaded,
     voiceModelActive,
     voicePrepState,
@@ -1136,9 +1189,11 @@ export function App() {
 
   const scanDetailText =
     statusMessage ||
-    (doc && doc.pageCount > 0
-      ? t.processingPages(doc.processedPages, doc.pageCount)
-      : t.noRegionsYet);
+    (scanPagesProgress && scanPagesProgress.total > 0
+      ? t.processingPages(scanPagesProgress.done, scanPagesProgress.total)
+      : doc && doc.pageCount > 0
+        ? t.processingPages(doc.processedPages, doc.pageCount)
+        : t.noRegionsYet);
 
   const voiceModelDetailText =
     playerState.modelProgressText || t.loadingVoice;
@@ -1355,8 +1410,18 @@ export function App() {
           )}
 
           {exportNotice && !exportProgress && view !== 'about' && (
-            <div className="banner banner-ok" data-testid="audio-export-notice" role="status">
-              {exportNotice}
+            <div className="banner banner-ok banner-ok-row" data-testid="audio-export-notice" role="status">
+              <span>{exportNotice}</span>
+              {readyExportDownload && (
+                <a
+                  href={readyExportDownload.url}
+                  download={readyExportDownload.filename}
+                  className="btn-secondary compact-btn"
+                  data-testid="save-exported-audio-link"
+                >
+                  ⬇ {t.exportAudioSaveFile(readyExportDownload.format)}
+                </a>
+              )}
             </div>
           )}
 
