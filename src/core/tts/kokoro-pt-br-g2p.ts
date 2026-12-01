@@ -14,6 +14,9 @@ import {
 } from './kokoro-vocab.ts';
 
 const PUNCT_ONLY_RE = /^[\s.,!?;:\-—–…"'()[\]{}“”‘’]+$/;
+const CLAUSE_PUNCT_RE = /^[.,!?;:\u2014\u2026]+$/;
+const KOKORO_PT_CHUNK_TARGET_TOKENS = 135;
+const KOKORO_PT_CLAUSE_SPLIT_MIN_TOKENS = 80;
 const SURFACE_PT_RE =
   /\d+(?:[.,]\d+)?%?[ºª°]?|[A-Za-zÀ-ÖØ-öø-ÿ]+(?:['’][A-Za-zÀ-ÖØ-öø-ÿ]+)*|[.,!?;:\u2014\u2026()"“”]/g;
 
@@ -705,7 +708,10 @@ export function tokenizePtBrForKokoro(text: string): KokoroTokenizedChunk[] {
       curIds[curIds.length - 1] !== KOKORO_VOCAB['('] &&
       curIds[curIds.length - 1] !== KOKORO_VOCAB['\u201c'];
 
-    if (curIds.length > 0 && curIds.length + (needsSpace ? 1 : 0) + encoded.ids.length > 420) {
+    if (
+      curIds.length > 0 &&
+      curIds.length + (needsSpace ? 1 : 0) + encoded.ids.length > KOKORO_PT_CHUNK_TARGET_TOKENS
+    ) {
       flush();
     }
 
@@ -731,6 +737,12 @@ export function tokenizePtBrForKokoro(text: string): KokoroTokenizedChunk[] {
 
     if (!isPunct && paddedEnd > paddedStart) {
       curSpans.push({ word: surface, paddedStart, paddedEnd });
+    }
+
+    // Split naturally at clause punctuation (, ; : —) once past 80 tokens so long
+    // journalistic sentences never exceed Kokoro q8f16's optimal stability window.
+    if (isPunct && CLAUSE_PUNCT_RE.test(surface) && curIds.length >= KOKORO_PT_CLAUSE_SPLIT_MIN_TOKENS) {
+      flush();
     }
   }
 

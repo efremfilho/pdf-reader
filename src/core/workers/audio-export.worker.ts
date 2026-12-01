@@ -179,6 +179,7 @@ self.onmessage = async (event: MessageEvent<AudioExportWorkerRequest>) => {
         }
         const outBuf = mp3Buf.slice(0);
         const reason = fallbackReason;
+        output = null;
         await resetSession();
         post(
           {

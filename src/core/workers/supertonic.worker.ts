@@ -132,8 +132,7 @@ function concatPcmChunks(chunks: Float32Array[], sampleRate: number): Float32Arr
   return out;
 }
 
-self.onmessage = async (event: MessageEvent<TtsWorkerRequest>) => {
-  const req = event.data;
+async function handleSupertonicRequest(req: TtsWorkerRequest): Promise<void> {
 
   if (req.type === 'tts:init') {
     const t0 = performance.now();
@@ -356,4 +355,9 @@ self.onmessage = async (event: MessageEvent<TtsWorkerRequest>) => {
       });
     }
   }
+}
+
+let supertonicChain = Promise.resolve();
+self.onmessage = (event: MessageEvent<TtsWorkerRequest>) => {
+  supertonicChain = supertonicChain.then(() => handleSupertonicRequest(event.data));
 };

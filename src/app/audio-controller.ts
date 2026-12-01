@@ -134,10 +134,24 @@ export class SynchronizedAudioPlayer {
     applyPlaybackRate(this.audioB, this.speed);
 
     this.audioA.addEventListener('ended', () => {
-      if (this.activeSlot === 'A') void this.handleSentenceEnded();
+      if (
+        this.activeSlot === 'A' &&
+        this.status === 'playing' &&
+        this.activeClip !== null &&
+        this.audioA.src !== this.unlockBlobUrl
+      ) {
+        void this.handleSentenceEnded();
+      }
     });
     this.audioB.addEventListener('ended', () => {
-      if (this.activeSlot === 'B') void this.handleSentenceEnded();
+      if (
+        this.activeSlot === 'B' &&
+        this.status === 'playing' &&
+        this.activeClip !== null &&
+        this.audioB.src !== this.unlockBlobUrl
+      ) {
+        void this.handleSentenceEnded();
+      }
     });
   }
 
@@ -699,7 +713,8 @@ export class SynchronizedAudioPlayer {
 
     let bufferedCount = 0;
     for (let i = this.currentIndex; i < this.queue.length; i++) {
-      if (this.synthQueue.getCached(this.queue[i]!.sentenceId)) bufferedCount++;
+      const qItem = this.queue[i]!;
+      if (this.synthQueue.getCached(qItem.sentenceId, qItem.spokenText)) bufferedCount++;
       else break;
     }
 

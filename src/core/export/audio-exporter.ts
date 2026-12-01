@@ -3,11 +3,11 @@
  *
  * Performance optimizations:
  * 1. Reuses already-streamed WAV clips from `SynthesisQueue` in 0 ms.
- * 2. Batches consecutive uncached sentences up to `batchMaxChars` (~380 chars)
- *    into single ONNX forward passes (~3.5-4.5x fewer model dispatches).
+ * 2. Batches consecutive uncached sentences up to `batchMaxChars` (~170 chars)
+ *    into single ONNX forward passes within Kokoro's sweet-spot attention window.
  * 3. Supports a multi-worker TTS engine pool (`extraEngines`) combined with
- *    pipelined MP3/WAV encoding so TTS synthesis and LAME MP3 encoding run
- *    concurrently across multiple CPU cores while preserving exact reading order.
+ *    pipelined MP3/WAV encoding so TTS synthesis and WebCodecs/mediabunny MP3
+ *    encoding run concurrently while preserving exact reading order.
  */
 
 import { SUPERTONIC_MODEL } from '../config.ts';
@@ -153,7 +153,7 @@ export async function exportReadingQueueAudio(
     extraEngines = [],
     encoder,
     getCachedClip,
-    batchMaxChars = 380,
+    batchMaxChars = 170,
     signal,
     onProgress,
   } = opts;
@@ -220,12 +220,22 @@ export async function exportReadingQueueAudio(
   const batches = buildExportBatches(queue, getCachedClip, batchMaxChars);
   // Keep synthesized Int16 buffers indexed by batch so WAV fallback never re-runs TTS!
   const synthesizedInt16ByBatch = new Map<number, Int16Array>();
+  let ttsFailedFatal = false;
 
   const runPass = async (preferMp3: boolean): Promise<AudioExportResult> => {
     const started = await encoder.start(sampleRate, preferMp3);
     const activeFormat = started.format;
     let accumulatedDurationSec = 0;
     const tExportStart = performance.now();
+
+    onProgress?.({
+      phase: 'encoding',
+      current: 0,
+      total: queue.length,
+      percent: 1,
+      format: activeFormat,
+      durationSec: 0,
+    });
 
     const readyChunks = new Map<number, Int16Array>();
     let nextToEncode = 0;
@@ -297,6 +307,7 @@ export async function exportReadingQueueAudio(
           readyChunks.set(bIdx, pcmInt16);
           flushReadyToEncoder();
         } catch (err) {
+          ttsFailedFatal = true;
           fatalSynthErr = err;
           return;
         }
@@ -344,7 +355,7 @@ export async function exportReadingQueueAudio(
     }
 
     // Automatic WAV fallback if MP3 encoding failed mid-stream (reuses synthesizedInt16ByBatch!).
-    if (opts.preferMp3 !== false) {
+    if (opts.preferMp3 !== false && !ttsFailedFatal) {
       await encoder.cancel().catch(() => {});
       const reason = err instanceof Error ? err.message : String(err);
       const wavResult = await runPass(false);

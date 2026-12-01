@@ -23,8 +23,10 @@ export {
   type KokoroWordTokenSpan,
 };
 
-const KOKORO_CHUNK_TARGET_TOKENS = 420;
+const KOKORO_CHUNK_TARGET_TOKENS = 135;
+const KOKORO_CLAUSE_SPLIT_MIN_TOKENS = 80;
 const PUNCT_ONLY_RE = /^[\s.,!?;:\-—–…"'()[\]{}“”‘’]+$/;
+const CLAUSE_PUNCT_RE = /^[.,!?;:\u2014\u2026]+$/;
 
 let usG2p: EnglishG2P | null = null;
 let gbG2p: EnglishG2P | null = null;
@@ -202,6 +204,12 @@ export function tokenizeEnglishForKokoro(
         paddedStart,
         paddedEnd,
       });
+    }
+
+    // Prefer splitting long sentences cleanly right after clause punctuation (, ; : —)
+    // to stay inside Kokoro's optimal <=135-token stability & prosody window.
+    if (isPunct && CLAUSE_PUNCT_RE.test(surface) && curIds.length >= KOKORO_CLAUSE_SPLIT_MIN_TOKENS) {
+      flushChunk();
     }
   }
 

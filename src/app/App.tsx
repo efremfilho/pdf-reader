@@ -21,11 +21,12 @@ import {
   KokoroTtsEngine,
   isKokoroEnVoice,
   isKokoroPtVoice,
+  isKokoroVoice,
 } from '../core/tts/kokoro-engine.ts';
 import { MultiTtsEngine } from '../core/tts/multi-engine.ts';
 import { buildReadingQueue } from '../core/tts/reading-queue.ts';
 import { SupertonicTtsEngine } from '../core/tts/supertonic-engine.ts';
-import { DEFAULT_SKIP_OPTIONS, type SkipOptions } from '../core/tts/types.ts';
+import { DEFAULT_SKIP_OPTIONS, type SkipOptions, type TtsEngine } from '../core/tts/types.ts';
 import type { Doc, ExecutionBackend, LayoutAnalyzer, LayoutAnalyzerMode } from '../core/types.ts';
 import {
   runBackgroundVisualSummaries,
@@ -943,16 +944,28 @@ export function App() {
     player.pause();
     const encoder = createAudioExportWorkerClient();
 
-    // Spin up temporary helper Kokoro WASM workers on multi-core devices for large exports!
-    const extraEngines: KokoroTtsEngine[] = [];
-    const isKokoro = isKokoroPtVoice(voice) || isKokoroEnVoice(voice);
-    const hwCores = navigator.hardwareConcurrency || 2;
-    const devMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8;
-    if (isKokoro && hwCores >= 4 && devMem >= 6 && targetQueue.length >= 16) {
-      const helperCount = hwCores >= 8 && devMem >= 8 && targetQueue.length >= 40 ? 2 : 1;
-      for (let k = 0; k < helperCount; k++) {
-        extraEngines.push(new KokoroTtsEngine(() => createKokoroWorkerClient(), 'wasm'));
-      }
+    // Spawn a memory-aware ephemeral WASM worker pool so multi-core devices synthesize
+    // batches in parallel even without COOP/COEP SharedArrayBuffer headers (e.g. GitHub Pages).
+    const uncachedCount = targetQueue.reduce(
+      (acc, q) => acc + (player.getCachedClip(q.sentenceId, q.spokenText) ? 0 : 1),
+      0,
+    );
+    const navMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+    const cores = navigator.hardwareConcurrency || 4;
+    const maxPoolHelpers =
+      navMem !== undefined && navMem < 4
+        ? 0
+        : navMem !== undefined && navMem < 8
+          ? 1
+          : Math.min(3, Math.max(1, Math.floor(cores / 2)));
+    const helperCount = Math.min(maxPoolHelpers, Math.max(0, Math.floor((uncachedCount - 1) / 2)));
+    const extraEngines: TtsEngine[] = [];
+    for (let i = 0; i < helperCount; i++) {
+      extraEngines.push(
+        isKokoroVoice(voice)
+          ? new KokoroTtsEngine(() => createKokoroWorkerClient(), 'wasm')
+          : new SupertonicTtsEngine(() => createSupertonicWorkerClient(), 'wasm'),
+      );
     }
 
     try {
@@ -989,8 +1002,8 @@ export function App() {
         setErrorMessage(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      for (const helper of extraEngines) {
-        helper.dispose();
+      for (const h of extraEngines) {
+        h.dispose();
       }
       encoder.terminate();
       if (exportAbortRef.current === controller) {
