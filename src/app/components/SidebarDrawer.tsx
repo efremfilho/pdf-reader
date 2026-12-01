@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { formatDurationHuman } from '../../core/tts/adaptive-buffer.ts';
 import type { ExecutionBackend, LayoutAnalyzerMode } from '../../core/types.ts';
 import type { VisualSummarizerId } from '../../core/visual/types.ts';
 import type { AboutSectionId, UiLang, UiMessages } from '../i18n.ts';
@@ -16,16 +17,14 @@ export interface ExportScopeSummary {
   pageSec: number;
   nextRangeSec: number;
   fromCurrentSec: number;
+  allGenSec: number;
+  pageGenSec: number;
+  nextRangeGenSec: number;
+  fromCurrentGenSec: number;
 }
 
 function formatApproxDuration(sec: number): string {
-  const safe = Math.max(1, Math.round(sec));
-  if (safe < 60) return `~${safe}s`;
-  const totalMin = Math.round(safe / 60);
-  if (totalMin < 60) return `~${totalMin} min`;
-  const hrs = Math.floor(totalMin / 60);
-  const mins = totalMin % 60;
-  return mins > 0 ? `~${hrs}h ${mins}min` : `~${hrs}h`;
+  return `~${formatDurationHuman(sec)}`;
 }
 
 interface SidebarDrawerProps {
@@ -43,6 +42,7 @@ interface SidebarDrawerProps {
   analyzerMode: LayoutAnalyzerMode;
   backend: ExecutionBackend;
   fontSizePx: number;
+  focusMode: boolean;
   theme: 'light' | 'dark';
   uiLang: UiLang;
   activeSummarizerId: VisualSummarizerId;
@@ -59,6 +59,7 @@ interface SidebarDrawerProps {
   onAnalyzerChange: (mode: LayoutAnalyzerMode) => void;
   onBackendChange: (backend: ExecutionBackend) => void;
   onFontSizeChange: (size: number) => void;
+  onFocusModeChange: (enabled: boolean) => void;
   onThemeChange: (theme: 'light' | 'dark') => void;
   onUiLangChange: (lang: UiLang) => void;
   onToggleVlmOptIn: () => void;
@@ -80,6 +81,7 @@ export function SidebarDrawer({
   analyzerMode,
   backend,
   fontSizePx,
+  focusMode,
   theme,
   uiLang,
   activeSummarizerId,
@@ -96,6 +98,7 @@ export function SidebarDrawer({
   onAnalyzerChange,
   onBackendChange,
   onFontSizeChange,
+  onFocusModeChange,
   onThemeChange,
   onUiLangChange,
   onToggleVlmOptIn,
@@ -274,9 +277,20 @@ export function SidebarDrawer({
                           : exportScope === 'from-current'
                             ? exportSummary.fromCurrentSec
                             : exportSummary.allSec;
-                    return activeSec >= 25 * 60 ? (
+                    const activeGenSec =
+                      exportScope === 'page'
+                        ? exportSummary.pageGenSec
+                        : exportScope === 'next-10'
+                          ? exportSummary.nextRangeGenSec
+                          : exportScope === 'from-current'
+                            ? exportSummary.fromCurrentGenSec
+                            : exportSummary.allGenSec;
+                    return hasReadingQueue && activeSec >= 90 ? (
                       <span className="muted-small" data-testid="export-long-hint">
-                        {messages.exportLongHint(formatApproxDuration(activeSec))}
+                        {messages.exportLongHint(
+                          formatApproxDuration(activeSec),
+                          formatDurationHuman(activeGenSec),
+                        )}
                       </span>
                     ) : null;
                   })()}
@@ -480,6 +494,31 @@ export function SidebarDrawer({
                   value={fontSizePx}
                   onChange={(e) => onFontSizeChange(Number(e.target.value))}
                 />
+              </div>
+
+              <div className="drawer-field">
+                <div className="drawer-field-label">
+                  <label className="checkbox-inline" htmlFor="drawer-focus-mode">
+                    <input
+                      id="drawer-focus-mode"
+                      type="checkbox"
+                      checked={focusMode}
+                      data-testid="focus-mode-toggle"
+                      onChange={(e) => onFocusModeChange(e.target.checked)}
+                    />
+                    <span>{messages.focusModeLabel}</span>
+                  </label>
+                  <InfoTooltip
+                    topic={messages.focusModeLabel}
+                    text={messages.focusModeTooltip}
+                    sectionId="about-playback"
+                    messages={messages}
+                    onOpenAbout={(sec) => {
+                      onClose();
+                      onOpenAbout(sec);
+                    }}
+                  />
+                </div>
               </div>
 
               <div className="drawer-field">

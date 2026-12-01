@@ -921,16 +921,16 @@ button:disabled {
 }
 
 ::highlight(reader-word) {
-  background-color: rgba(250, 204, 21, 0.65);
+  background-color: rgba(250, 204, 21, 0.72);
   color: #0f172a;
 }
 
 :root[data-theme='dark'] ::highlight(reader-sentence) {
-  background-color: rgba(96, 165, 250, 0.22);
+  background-color: rgba(96, 165, 250, 0.24);
 }
 
 :root[data-theme='dark'] ::highlight(reader-word) {
-  background-color: rgba(250, 204, 21, 0.85);
+  background-color: rgba(250, 204, 21, 0.88);
   color: #0f172a;
 }
 
@@ -938,6 +938,67 @@ button:disabled {
   .sentence[data-active-sentence='true'] {
     background-color: rgba(59, 130, 246, 0.18);
   }
+}
+
+/* Speechify-inspired Focus Mode: keeps eyes anchored on active paragraph & spoken word */
+.reader-surface [data-block-id] {
+  transition: opacity 220ms ease, border-color 220ms ease;
+}
+
+.reader-surface [data-block-id][data-active-block='true'] {
+  box-shadow: -3px 0 0 0 var(--accent);
+  padding-left: 10px;
+  margin-left: -10px;
+  border-radius: 2px;
+}
+
+.reader-focus-mode [data-block-id]:not([data-active-block='true']) {
+  opacity: 0.34;
+}
+
+.reader-focus-mode [data-block-id]:not([data-active-block='true']):hover {
+  opacity: 0.88;
+}
+
+.reader-focus-mode [data-active-block='true'] .sentence:not([data-active-sentence='true']) {
+  opacity: 0.68;
+}
+
+.reader-focus-mode [data-active-block='true'] .sentence[data-active-sentence='true'] {
+  opacity: 1;
+}
+
+.focus-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.78rem;
+  padding: 4px 9px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (max-width: 480px) {
+  .focus-toggle-btn {
+    padding: 4px 7px;
+  }
+  .focus-toggle-label {
+    display: none;
+  }
+}
+
+.wakelock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--ok-text);
+  background: var(--ok-bg);
+  padding: 2px 7px;
+  border-radius: 999px;
+  vertical-align: middle;
 }
 
 /* ---------- Docked Player Footer (rock-solid inside 100dvh on mobile & desktop) ---------- */

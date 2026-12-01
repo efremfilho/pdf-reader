@@ -1,3 +1,5 @@
+import { formatDurationHuman } from '../core/tts/adaptive-buffer.ts';
+
 export type UiLang = 'en' | 'pt-BR';
 
 export type AboutSectionId =
@@ -58,12 +60,13 @@ const MESSAGES = {
     exportScopeShortPage: (page: number) => `p. ${page}`,
     exportScopeShortNextPages: (startPage: number, endPage: number) => `pp. ${startPage}–${endPage}`,
     exportScopeShortFromHere: 'From here',
-    exportLongHint: (dur: string) =>
-      `Long local export (${dur} of speech). Everything runs in your browser and can be cancelled anytime.`,
+    exportLongHint: (audioDur: string, genEta: string) =>
+      `Offline export (${audioDur} of speech · est. ~${genEta} to generate locally). Screen stays awake automatically and you can cancel anytime.`,
+    exportWakeLockBadge: 'Screen kept awake',
     exportingAudio: (cur: number, total: number, fmt: string, audioSec?: number, etaSec?: number) => {
       const pct = total > 0 ? Math.round((cur / total) * 100) : 0;
       const mins = audioSec ? `${Math.floor(audioSec / 60)}:${Math.round(audioSec % 60).toString().padStart(2, '0')} audio` : '';
-      const eta = etaSec ? `~${etaSec}s left` : '';
+      const eta = etaSec ? `~${formatDurationHuman(etaSec)} left` : '';
       const extra = [mins, eta].filter(Boolean).join(' · ');
       return `Exporting ${fmt.toUpperCase()} (${pct}%${extra ? ` · ${extra}` : ''})…`;
     },
@@ -121,6 +124,16 @@ const MESSAGES = {
     backToReading: 'Back to reading',
     loadingVoice: 'Loading voice model…',
     synthesizing: 'Synthesizing…',
+    rebufferingCushion: (readySec: number, targetSec: number, speed: number, genSpeedX: number | null) => {
+      const ready = Math.round(readySec);
+      const target = Math.max(1, Math.round(targetSec));
+      const detail =
+        genSpeedX !== null ? `${speed.toFixed(1)}× · device ${genSpeedX.toFixed(1)}×` : `${speed.toFixed(1)}×`;
+      return `Building smooth buffer: ${ready}s / ${target}s (${detail})…`;
+    },
+    focusModeLabel: 'Focus mode',
+    focusModeTooltip:
+      'Dims surrounding paragraphs while listening so your eyes stay locked on the active sentence and spoken word.',
     sentenceCounter: (cur: number, total: number) => `${cur} / ${total}`,
     shortcutsHint: 'Space: play/pause · ←/→: sentence · [/]: speed',
     // Stage 4 visual summaries
@@ -298,12 +311,13 @@ const MESSAGES = {
     exportScopeShortPage: (page: number) => `Pág. ${page}`,
     exportScopeShortNextPages: (startPage: number, endPage: number) => `Págs. ${startPage}–${endPage}`,
     exportScopeShortFromHere: 'Daqui em diante',
-    exportLongHint: (dur: string) =>
-      `Exportação longa (${dur} de áudio). Tudo roda localmente no navegador e pode ser cancelado a qualquer momento.`,
+    exportLongHint: (audioDur: string, genEta: string) =>
+      `Exportação offline (${audioDur} de áudio · ~${genEta} estimados para gerar localmente). A tela fica ativa automaticamente e você pode cancelar quando quiser.`,
+    exportWakeLockBadge: 'Tela mantida ativa',
     exportingAudio: (cur: number, total: number, fmt: string, audioSec?: number, etaSec?: number) => {
       const pct = total > 0 ? Math.round((cur / total) * 100) : 0;
       const mins = audioSec ? `${Math.floor(audioSec / 60)}:${Math.round(audioSec % 60).toString().padStart(2, '0')} gerados` : '';
-      const eta = etaSec ? `~${etaSec}s restantes` : '';
+      const eta = etaSec ? `~${formatDurationHuman(etaSec)} restantes` : '';
       const extra = [mins, eta].filter(Boolean).join(' · ');
       return `Exportando ${fmt.toUpperCase()} (${pct}%${extra ? ` · ${extra}` : ''})…`;
     },
@@ -361,6 +375,16 @@ const MESSAGES = {
     backToReading: 'Voltar para a leitura',
     loadingVoice: 'Carregando modelo de voz…',
     synthesizing: 'Sintetizando…',
+    rebufferingCushion: (readySec: number, targetSec: number, speed: number, genSpeedX: number | null) => {
+      const ready = Math.round(readySec);
+      const target = Math.max(1, Math.round(targetSec));
+      const detail =
+        genSpeedX !== null ? `${speed.toFixed(1)}× · aparelho ${genSpeedX.toFixed(1)}×` : `${speed.toFixed(1)}×`;
+      return `Montando margem de áudio: ${ready}s / ${target}s (${detail})…`;
+    },
+    focusModeLabel: 'Modo foco',
+    focusModeTooltip:
+      'Suaviza os parágrafos ao redor durante a leitura para manter seus olhos concentrados na frase e palavra faladas.',
     sentenceCounter: (cur: number, total: number) => `${cur} / ${total}`,
     shortcutsHint: 'Espaço: tocar/pausar · ←/→: frase · [/]: velocidade',
     // Stage 4 visual summaries

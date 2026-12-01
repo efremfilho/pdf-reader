@@ -10,6 +10,11 @@
  * - All object URLs are revoked cleanly on eviction, document close, or dispose.
  */
 
+import {
+  AdaptiveBufferAdvisor,
+  DownloadSpeedTracker,
+  formatDurationHuman,
+} from '../core/tts/adaptive-buffer.ts';
 import { computePlaybackProgressTimes } from '../core/tts/reading-queue.ts';
 import { SynthesisQueue, type SynthesizedClip } from '../core/tts/synthesis-queue.ts';
 import type { ReadingQueueItem, TtsEngine } from '../core/tts/types.ts';
@@ -39,6 +44,10 @@ export interface PlayerSnapshot {
   totalSec: number;
   bufferedCount: number;
   bufferedSec: number;
+  rebufferReadySec: number;
+  rebufferTargetSec: number;
+  effectiveGenSpeedX: number | null;
+  measuredSingleWorkerRtf: number | null;
   prebufferCurrent: number;
   prebufferTotal: number;
   modelProgressText: string | null;
@@ -73,6 +82,8 @@ export class SynchronizedAudioPlayer {
   private readonly synthQueue: SynthesisQueue;
   private readonly highlighter: ReaderHighlighter;
   private readonly callbacks: AudioPlayerCallbacks;
+  private readonly bufferAdvisor = new AdaptiveBufferAdvisor();
+  private readonly downloadTracker = new DownloadSpeedTracker();
 
   private audioA: HTMLAudioElement;
   private audioB: HTMLAudioElement;
@@ -97,6 +108,8 @@ export class SynchronizedAudioPlayer {
   private modelDownloadPercent: number | null = null;
   private prebufferCurrent = 0;
   private prebufferTotal = 0;
+  private rebufferReadySec = 0;
+  private rebufferTargetSec = 0;
   private error: string | null = null;
 
   private blobUrls = new Map<string, string>();
@@ -114,6 +127,14 @@ export class SynchronizedAudioPlayer {
           this.preloadStandby(idx);
         }
         this.emitState();
+      },
+      onSynthMetric: (synthMs, durationSec, concurrency) => {
+        this.bufferAdvisor.recordSample(synthMs, durationSec, concurrency);
+        const plan = this.bufferAdvisor.computePlan({
+          playbackSpeed: this.speed,
+          remainingAudioSec: this.computeRemaining1xSec(this.currentIndex),
+        });
+        this.synthQueue.setLookaheadSec(plan.lookaheadSec);
       },
       onEvict: (cacheKey) => {
         const url = this.blobUrls.get(cacheKey);
@@ -210,6 +231,40 @@ export class SynchronizedAudioPlayer {
     return this.engine;
   }
 
+  getBufferAdvisor(): AdaptiveBufferAdvisor {
+    return this.bufferAdvisor;
+  }
+
+  private computeRemaining1xSec(fromIndex: number): number {
+    const realDurations = this.synthQueue.getRealDurationsMap();
+    let total = 0;
+    for (let i = Math.max(0, fromIndex); i < this.queue.length; i++) {
+      const item = this.queue[i]!;
+      total += realDurations.get(item.sentenceId) ?? item.estimatedDurationSec;
+    }
+    return total;
+  }
+
+  private formatDownloadProgress(engineLabel: string, loadedBytes: number, totalBytes: number): {
+    percent: number;
+    text: string;
+  } {
+    const snap = this.downloadTracker.update(loadedBytes, totalBytes);
+    const mbLoaded = (loadedBytes / 1_048_576).toFixed(1);
+    const mbTotal = (totalBytes / 1_048_576).toFixed(1);
+    const parts = [`${snap.percent}%`];
+    if (snap.mbPerSec !== null && snap.mbPerSec > 0) {
+      parts.push(`${snap.mbPerSec.toFixed(1)} MB/s`);
+      if (snap.etaSec !== null && snap.etaSec > 0) {
+        parts.push(`~${formatDurationHuman(snap.etaSec)}`);
+      }
+    }
+    return {
+      percent: snap.percent,
+      text: `${engineLabel}: ${mbLoaded} / ${mbTotal} MB (${parts.join(' · ')})`,
+    };
+  }
+
   getCachedClip(sentenceId: string, spokenText?: string): SynthesizedClip | undefined {
     return this.synthQueue.getCached(sentenceId, spokenText);
   }
@@ -303,6 +358,11 @@ export class SynchronizedAudioPlayer {
     this.speed = clamped;
     applyPlaybackRate(this.audioA, clamped);
     applyPlaybackRate(this.audioB, clamped);
+    const plan = this.bufferAdvisor.computePlan({
+      playbackSpeed: clamped,
+      remainingAudioSec: this.computeRemaining1xSec(this.currentIndex),
+    });
+    this.synthQueue.setLookaheadSec(plan.lookaheadSec);
     this.emitState();
   }
 
@@ -369,14 +429,13 @@ export class SynchronizedAudioPlayer {
     try {
       if (!engineLoaded) {
         const engineLabel = this.engine.displayNameForVoice?.(targetVoice) ?? 'Supertonic 3';
+        this.downloadTracker.reset();
         await this.engine.load((p: ProgressPayload) => {
           if (token !== this.playToken) return;
           if (p.loadedBytes && p.totalBytes) {
-            const pct = Math.min(100, Math.round((p.loadedBytes / p.totalBytes) * 100));
-            this.modelDownloadPercent = pct;
-            const mbLoaded = (p.loadedBytes / 1048576).toFixed(1);
-            const mbTotal = (p.totalBytes / 1048576).toFixed(1);
-            this.modelProgressText = `${engineLabel}: ${mbLoaded} / ${mbTotal} MB (${pct}%)`;
+            const fmt = this.formatDownloadProgress(engineLabel, p.loadedBytes, p.totalBytes);
+            this.modelDownloadPercent = fmt.percent;
+            this.modelProgressText = fmt.text;
           } else if (p.stage === 'session') {
             this.modelDownloadPercent = null;
             this.modelProgressText = p.detail || `${engineLabel}: initializing…`;
@@ -394,17 +453,22 @@ export class SynchronizedAudioPlayer {
       }
 
       if (token !== this.playToken) return;
-      // Pre-synthesize the initial audio buffer (up to 6 sentences or >= 18s of real speech,
-      // whichever comes first) so Play starts immediately with deep runway even when a PDF
-      // opens with short cover-page lines followed by a dense title/abstract.
+      // Adaptive upfront audio buffer: prepares enough real speech for the active speed
+      // & device speed (up to 6–8 clips or >= 18s) so Play starts immediately without stuttering.
+      const plan = this.bufferAdvisor.computePlan({
+        playbackSpeed: this.speed,
+        remainingAudioSec: this.computeRemaining1xSec(targetIdx),
+      });
+      const targetSec = Math.max(18, plan.prebufferTargetSec);
+      const maxClips = Math.max(6, Math.min(8, plan.rebufferMaxClips));
       this.prebufferCurrent = 0;
-      this.prebufferTotal = Math.min(6, Math.max(1, this.queue.length - targetIdx));
+      this.prebufferTotal = Math.min(maxClips, Math.max(1, this.queue.length - targetIdx));
       this.emitState();
 
       const firstClip = await this.synthQueue.prebufferRange(
         targetIdx,
-        6,
-        18,
+        maxClips,
+        targetSec,
         (doneCount, plannedCount) => {
           if (token !== this.playToken) return;
           this.prebufferCurrent = doneCount;
@@ -441,6 +505,8 @@ export class SynchronizedAudioPlayer {
     this.synthQueue.pauseLookahead();
     this.modelProgressText = null;
     this.modelDownloadPercent = null;
+    this.rebufferReadySec = 0;
+    this.rebufferTargetSec = 0;
     if (this.status === 'preparing' || this.status === 'loading-model') {
       this.status = this.activeClip ? 'paused' : 'idle';
     } else if (this.status !== 'idle') {
@@ -484,6 +550,8 @@ export class SynchronizedAudioPlayer {
     this.currentIndex = clamped;
     this.activeWord = null;
     this.error = null;
+    this.rebufferReadySec = 0;
+    this.rebufferTargetSec = 0;
     this.standbyKey = null;
     this.standbyIndex = -1;
 
@@ -496,17 +564,16 @@ export class SynchronizedAudioPlayer {
     const engineLoaded = this.engine.isLoaded ? this.engine.isLoaded(this.voice) : this.modelLoaded;
     if (!engineLoaded) {
       const engineLabel = this.engine.displayNameForVoice?.(this.voice) ?? 'Supertonic 3';
+      this.downloadTracker.reset();
       this.status = 'loading-model';
       this.emitState();
       try {
         await this.engine.load((p: ProgressPayload) => {
           if (token !== this.playToken) return;
           if (p.loadedBytes && p.totalBytes) {
-            const pct = Math.min(100, Math.round((p.loadedBytes / p.totalBytes) * 100));
-            this.modelDownloadPercent = pct;
-            const mbLoaded = (p.loadedBytes / 1048576).toFixed(1);
-            const mbTotal = (p.totalBytes / 1048576).toFixed(1);
-            this.modelProgressText = `${engineLabel}: ${mbLoaded} / ${mbTotal} MB (${pct}%)`;
+            const fmt = this.formatDownloadProgress(engineLabel, p.loadedBytes, p.totalBytes);
+            this.modelDownloadPercent = fmt.percent;
+            this.modelProgressText = fmt.text;
           } else if (p.stage === 'session') {
             this.modelDownloadPercent = null;
             this.modelProgressText = p.detail || `${engineLabel}: initializing…`;
@@ -536,6 +603,9 @@ export class SynchronizedAudioPlayer {
     this.emitState();
 
     try {
+      // Immediately redirect lookahead so clicking any sentence in a long PDF cancels stale
+      // distant work and warms both `clamped` and `clamped + 1` in parallel right away.
+      this.synthQueue.focusAt(clamped);
       const clip = await this.synthQueue.ensureAt(clamped);
       if (token !== this.playToken) return;
       await this.startClipOnActive(clip, clamped, token);
@@ -654,19 +724,41 @@ export class SynchronizedAudioPlayer {
       return;
     }
 
-    // Slow path: next sentence is still synthesizing -> await it and play immediately.
+    // Slow path (real underrun): accumulate an adaptive buffer cushion computed from
+    // measured synthesis speed vs. active playbackSpeed so playback won't stutter again!
     this.stopRafLoop();
     this.status = 'buffering';
     this.currentIndex = nextIndex;
     this.highlighter.setActiveSentence(nextItem.sentenceId, this.autoScrollEnabled);
+    const plan = this.bufferAdvisor.computePlan({
+      playbackSpeed: this.speed,
+      remainingAudioSec: this.computeRemaining1xSec(nextIndex),
+    });
+    this.rebufferReadySec = 0;
+    this.rebufferTargetSec = plan.rebufferTargetSec;
     this.emitState();
 
     try {
-      const clip = await this.synthQueue.ensureAt(nextIndex);
+      const clip = await this.synthQueue.waitForBufferCushion(
+        nextIndex,
+        plan.rebufferTargetSec,
+        plan.rebufferMaxClips,
+        (readySec, targetSec) => {
+          if (token !== this.playToken) return;
+          this.rebufferReadySec = readySec;
+          this.rebufferTargetSec = targetSec;
+          this.emitState();
+        },
+        () => token !== this.playToken,
+      );
       if (token !== this.playToken) return;
+      this.rebufferReadySec = 0;
+      this.rebufferTargetSec = 0;
       await this.startClipOnActive(clip, nextIndex, token);
     } catch (err) {
       if (token !== this.playToken) return;
+      this.rebufferReadySec = 0;
+      this.rebufferTargetSec = 0;
       this.error = err instanceof Error ? err.message : String(err);
       this.status = 'paused';
       this.emitState();
@@ -737,6 +829,8 @@ export class SynchronizedAudioPlayer {
     this.blobUrls.clear();
     this.prebufferCurrent = 0;
     this.prebufferTotal = 0;
+    this.rebufferReadySec = 0;
+    this.rebufferTargetSec = 0;
     this.error = null;
     this.emitState();
   }
@@ -780,6 +874,14 @@ export class SynchronizedAudioPlayer {
       totalSec: times.totalSec,
       bufferedCount: bufStats.count,
       bufferedSec: bufStats.durationSec,
+      rebufferReadySec: this.rebufferReadySec,
+      rebufferTargetSec: this.rebufferTargetSec,
+      effectiveGenSpeedX: this.bufferAdvisor.hasMeasurements()
+        ? Number((1 / this.bufferAdvisor.getEffectiveRtf()).toFixed(1))
+        : null,
+      measuredSingleWorkerRtf: this.bufferAdvisor.hasMeasurements()
+        ? Number(this.bufferAdvisor.getSingleWorkerRtf().toFixed(2))
+        : null,
       prebufferCurrent: this.prebufferCurrent,
       prebufferTotal: this.prebufferTotal,
       modelProgressText: this.modelProgressText,

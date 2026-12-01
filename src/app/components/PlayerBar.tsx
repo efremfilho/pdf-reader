@@ -237,10 +237,37 @@ export function PlayerBar({
 
         {state.status === 'buffering' && !suppressBusyStatus && (
           <div className="player-status-line" data-testid="player-busy-status" role="status">
-            <span>{messages.synthesizing}</span>
-            <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100}>
-              <div className="progress-fill-indeterminate" />
-            </div>
+            <span>
+              {state.rebufferTargetSec > 0
+                ? messages.rebufferingCushion(
+                    state.rebufferReadySec,
+                    state.rebufferTargetSec,
+                    state.speed,
+                    state.effectiveGenSpeedX,
+                  )
+                : messages.synthesizing}
+            </span>
+            {(() => {
+              const rebufferPct =
+                state.rebufferTargetSec > 0 && state.rebufferReadySec > 0
+                  ? Math.min(99, Math.round((state.rebufferReadySec / state.rebufferTargetSec) * 100))
+                  : null;
+              return (
+                <div
+                  className="progress-track"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={rebufferPct ?? undefined}
+                >
+                  {rebufferPct !== null ? (
+                    <div className="progress-fill" style={{ width: `${rebufferPct}%` }} />
+                  ) : (
+                    <div className="progress-fill-indeterminate" />
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
 

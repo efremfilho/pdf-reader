@@ -5,11 +5,20 @@ import type { UiMessages } from '../i18n.ts';
 interface ReaderViewProps {
   doc: Doc;
   fontSizePx: number;
+  focusMode?: boolean;
+  hasActiveReading?: boolean;
   messages: UiMessages;
   onSelectSentence?: (sentenceId: string) => void;
 }
 
-export function ReaderView({ doc, fontSizePx, messages, onSelectSentence }: ReaderViewProps) {
+export function ReaderView({
+  doc,
+  fontSizePx,
+  focusMode = false,
+  hasActiveReading = false,
+  messages,
+  onSelectSentence,
+}: ReaderViewProps) {
   // Build ephemeral object URLs for cropped figures/tables and revoke cleanly on change/unmount.
   const imageUrls = useMemo(() => {
     const map = new Map<string, string>();
@@ -238,9 +247,10 @@ export function ReaderView({ doc, fontSizePx, messages, onSelectSentence }: Read
 
   return (
     <article
-      className="reader-surface"
+      className={`reader-surface ${focusMode && hasActiveReading ? 'reader-focus-mode' : ''}`}
       style={{ fontSize: `${fontSizePx}px` }}
       data-testid="reader-view"
+      data-focus-mode={focusMode ? 'true' : 'false'}
     >
       {elements}
 

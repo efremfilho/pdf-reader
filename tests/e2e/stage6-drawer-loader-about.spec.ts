@@ -117,12 +117,22 @@ test('Side drawer, mobile docked PlayerBar, centered scan-to-audio loader, About
   await expect(page.getByTestId('reader-view')).toBeVisible();
   await expect(page.getByTestId('player-bar')).toBeVisible();
 
-  // 7) Drawer document buttons and audio export range selector are now enabled.
+  // 7) Focus mode toggle works from topbar without overflowing 390px mobile viewport,
+  //    and drawer document buttons + default full-document audio export range are enabled.
+  await page.getByTestId('topbar-focus-toggle').click();
+  await expect(page.getByTestId('reader-view')).toHaveAttribute('data-focus-mode', 'true');
+  const overflowAfterFocus = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  expect(overflowAfterFocus).toBeLessThanOrEqual(0);
+
   await page.getByTestId('menu-toggle').click();
+  await expect(page.getByTestId('focus-mode-toggle')).toBeChecked();
   await expect(page.getByTestId('tab-layout')).toBeEnabled();
   await expect(page.getByTestId('copy-markdown')).toBeEnabled();
   await expect(page.getByTestId('download-md')).toBeEnabled();
   await expect(page.getByTestId('export-scope-select')).toBeEnabled();
+  await expect(page.getByTestId('export-scope-select')).toHaveValue('all');
   await page.getByTestId('export-scope-select').selectOption('page');
   await expect(page.getByTestId('download-audio')).toBeEnabled();
 

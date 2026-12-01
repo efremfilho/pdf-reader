@@ -30,6 +30,7 @@ export interface SynthesizedClip {
 
 export interface SynthesisQueueCallbacks {
   onClipReady?: (clip: SynthesizedClip, queueIndex: number) => void;
+  onSynthMetric?: (synthMs: number, durationSec: number, concurrency: number) => void;
   onEvict?: (cacheKey: string) => void;
   onError?: (err: Error) => void;
 }
@@ -49,7 +50,7 @@ function hashTextFnv1a(str: string): string {
 
 export class SynthesisQueue {
   private readonly engine: TtsEngine;
-  private readonly lookaheadSec: number;
+  private lookaheadSec: number;
   private activeLookaheadSec: number;
   private readonly callbacks: SynthesisQueueCallbacks;
 
@@ -150,17 +151,75 @@ export class SynthesisQueue {
   }
 
   /**
-   * Moves the lookahead anchor to `index` with full playback lookahead (~90s).
+   * Dynamically adjusts background lookahead horizon (e.g. deeper runway at 2x–3x speed).
+   */
+  setLookaheadSec(nextSec: number): void {
+    const clamped = Math.max(30, Math.min(240, Math.round(nextSec)));
+    this.lookaheadSec = clamped;
+    if (this.running && this.activeLookaheadSec > 0 && this.maxIndexLimit === null) {
+      this.activeLookaheadSec = clamped;
+      this.kickPump();
+    }
+  }
+
+  /**
+   * Moves the lookahead anchor to `index` with full playback lookahead.
+   * When jumping far away from the current lookahead cursor, cancels stale queued
+   * background jobs so the new target & following clause start immediately.
    */
   focusAt(index: number): void {
     const clamped = Math.max(0, Math.min(Math.max(0, this.queue.length - 1), index));
+    const jumpedFar = Math.abs(clamped - this.anchorIndex) > 3;
     if (clamped !== this.anchorIndex) {
       this.anchorIndex = clamped;
       this.generation++;
+      if (jumpedFar) {
+        this.engine.cancelPending?.();
+      }
     }
     this.activeLookaheadSec = this.lookaheadSec;
     this.running = true;
     this.kickPump();
+  }
+
+  /**
+   * Accumulates an adaptive buffer cushion (`minAudioSec` of 1x audio or `maxClips`,
+   * whichever comes first) starting at `startIndex` after a mid-playback underrun,
+   * reporting live progress as each parallel clip completes.
+   */
+  async waitForBufferCushion(
+    startIndex: number,
+    minAudioSec: number,
+    maxClips: number,
+    onProgress?: (readySec: number, targetSec: number) => void,
+    shouldAbort?: () => boolean,
+  ): Promise<SynthesizedClip> {
+    const start = Math.max(0, Math.min(this.queue.length - 1, startIndex));
+    this.anchorIndex = start;
+    this.activeLookaheadSec = Math.max(this.lookaheadSec, minAudioSec + 20);
+    this.running = true;
+    this.kickPump();
+
+    onProgress?.(0, minAudioSec);
+    const firstClip = await this.ensureAt(start);
+    if (shouldAbort?.()) return firstClip;
+
+    let stats = this.getBufferedAheadStats(start, true);
+    onProgress?.(stats.durationSec, minAudioSec);
+
+    while (
+      !shouldAbort?.() &&
+      stats.durationSec < minAudioSec &&
+      stats.count < maxClips &&
+      start + stats.count < this.queue.length
+    ) {
+      await this.ensureAt(start + stats.count);
+      if (shouldAbort?.()) break;
+      stats = this.getBufferedAheadStats(start, true);
+      onProgress?.(stats.durationSec, minAudioSec);
+    }
+
+    return firstClip;
   }
 
   /**
@@ -372,6 +431,12 @@ export class SynthesisQueue {
           voice,
           priority: isPriority,
         });
+
+        this.callbacks.onSynthMetric?.(
+          result.synthMs,
+          result.durationSec,
+          this.getTargetConcurrency(),
+        );
 
         const bounds = detectSpeechBounds(result.pcm, result.sampleRate);
         const hasNativeTimings = Boolean(result.wordTimings && result.wordTimings.length > 0);

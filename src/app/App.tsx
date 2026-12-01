@@ -18,6 +18,10 @@ import {
   inspectDownloadedModelCacheBytes,
 } from '../core/model-cache.ts';
 import {
+  DownloadSpeedTracker,
+  formatDurationHuman,
+} from '../core/tts/adaptive-buffer.ts';
+import {
   KokoroTtsEngine,
   isKokoroEnVoice,
   isKokoroPtVoice,
@@ -50,6 +54,7 @@ import {
 } from './components/SidebarDrawer.tsx';
 import { UnifiedLoader } from './components/UnifiedLoader.tsx';
 import { detectUiLang, getMessages, type AboutSectionId, type UiLang } from './i18n.ts';
+import { ScreenWakeLockGuard } from './wake-lock.ts';
 import {
   createAudioExportWorkerClient,
   createHeronWorkerClient,
@@ -69,6 +74,7 @@ interface StoredPrefs {
   speed?: number;
   voice?: string;
   fontSizePx?: number;
+  focusMode?: boolean;
   theme?: 'light' | 'dark';
   skipOptions?: SkipOptions;
 }
@@ -108,6 +114,10 @@ const INITIAL_PLAYER_STATE: PlayerSnapshot = {
   totalSec: 0,
   bufferedCount: 0,
   bufferedSec: 0,
+  rebufferReadySec: 0,
+  rebufferTargetSec: 0,
+  effectiveGenSpeedX: null,
+  measuredSingleWorkerRtf: null,
   prebufferCurrent: 0,
   prebufferTotal: 0,
   modelProgressText: null,
@@ -125,6 +135,7 @@ export function App() {
       (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
   );
   const [fontSizePx, setFontSizePx] = useState<number>(initialPrefs.fontSizePx ?? 17);
+  const [focusMode, setFocusMode] = useState<boolean>(initialPrefs.focusMode ?? false);
   const [speed, setSpeed] = useState<number>(initialPrefs.speed ?? 1.0);
   const [voice, setVoice] = useState<string>(initialPrefs.voice ?? 'F1');
   const [skipOptions, setSkipOptions] = useState<SkipOptions>(
@@ -169,6 +180,7 @@ export function App() {
   const [exportScope, setExportScope] = useState<AudioExportScope>('all');
   const [exportProgress, setExportProgress] = useState<AudioExportProgress | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
   const [readyExportDownload, setReadyExportDownload] = useState<{
     url: string;
     filename: string;
@@ -197,6 +209,8 @@ export function App() {
   const docRef = useRef<Doc | null>(null);
   const activeSourceIdRef = useRef<string | null>(null);
   const mainScrollRef = useRef<HTMLElement | null>(null);
+  const wakeLockRef = useRef<ScreenWakeLockGuard | null>(null);
+  const heronDownloadTrackerRef = useRef<DownloadSpeedTracker>(new DownloadSpeedTracker());
 
   docRef.current = doc;
   activeSourceIdRef.current = source?.id ?? null;
@@ -207,8 +221,25 @@ export function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     document.documentElement.lang = uiLang;
-    savePrefs({ speed, voice, fontSizePx, theme, skipOptions });
-  }, [fontSizePx, skipOptions, speed, theme, uiLang, voice]);
+    savePrefs({ speed, voice, fontSizePx, focusMode, theme, skipOptions });
+  }, [focusMode, fontSizePx, skipOptions, speed, theme, uiLang, voice]);
+
+  // Automatically keep the screen awake during offline audio exports & active playback.
+  const isExportingAudio = Boolean(exportProgress);
+  useEffect(() => {
+    if (!wakeLockRef.current) {
+      wakeLockRef.current = new ScreenWakeLockGuard((active) => setWakeLockActive(active));
+    }
+    const shouldKeepAwake = isExportingAudio || playerState.status === 'playing';
+    void wakeLockRef.current.setActive(shouldKeepAwake);
+  }, [isExportingAudio, playerState.status]);
+
+  useEffect(() => {
+    return () => {
+      wakeLockRef.current?.dispose();
+      wakeLockRef.current = null;
+    };
+  }, []);
 
   const refreshCacheInfo = useCallback(async () => {
     try {
@@ -308,6 +339,33 @@ export function App() {
       }
       if (i >= playerState.currentIndex) fromCurrentSec += dur;
     }
+
+    const navMem =
+      typeof navigator !== 'undefined'
+        ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+        : undefined;
+    const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
+    const isHeavy = isRapidoVoice(voice);
+    const exportWorkers = isHeavy
+      ? navMem !== undefined && navMem < 8
+        ? cores >= 4 && navMem >= 6
+          ? 2
+          : 1
+        : Math.min(3, Math.max(2, Math.floor(cores / 3)))
+      : Math.min(3, Math.max(1, Math.floor(cores / 2)));
+
+    const fallbackSingleRtf = isHeavy
+      ? backend === 'webgpu'
+        ? 0.85
+        : 1.15
+      : isKokoroVoice(voice)
+        ? 0.25
+        : 0.45;
+    const singleRtf = playerState.measuredSingleWorkerRtf ?? fallbackSingleRtf;
+    const effWorkers = 1 + Math.max(0, exportWorkers - 1) * 0.85;
+    const estGen = (audioSec: number) =>
+      audioSec > 0 ? Math.max(1, Math.round((audioSec * singleRtf * 1.06) / effWorkers)) : 0;
+
     return {
       totalPages,
       currentPage: currentPageNumber,
@@ -316,8 +374,20 @@ export function App() {
       pageSec,
       nextRangeSec,
       fromCurrentSec,
+      allGenSec: estGen(allSec),
+      pageGenSec: estGen(pageSec),
+      nextRangeGenSec: estGen(nextRangeSec),
+      fromCurrentGenSec: estGen(fromCurrentSec),
     };
-  }, [currentPageNumber, doc?.pageCount, playerState.currentIndex, readingQueue]);
+  }, [
+    backend,
+    currentPageNumber,
+    doc?.pageCount,
+    playerState.currentIndex,
+    playerState.measuredSingleWorkerRtf,
+    readingQueue,
+    voice,
+  ]);
 
   // Keep current reading block index updated for ahead-of-reading background summarization.
   useEffect(() => {
@@ -786,12 +856,20 @@ export function App() {
               const heronClient = createHeronWorkerClient();
               heronClientRef.current = heronClient;
               setStatusMessage(t.loadingHeronStatus(requestedBackend));
+              heronDownloadTrackerRef.current.reset();
               const initRes = await heronClient.init(requestedBackend, (p) => {
                 if (p.loadedBytes && p.totalBytes) {
-                  const pct = Math.min(100, Math.round((p.loadedBytes / p.totalBytes) * 100));
-                  setDownloadPercent(pct);
+                  const snap = heronDownloadTrackerRef.current.update(p.loadedBytes, p.totalBytes);
+                  setDownloadPercent(snap.percent);
+                  const speedParts = [`${snap.percent}%`];
+                  if (snap.mbPerSec !== null && snap.mbPerSec > 0) {
+                    speedParts.push(`${snap.mbPerSec.toFixed(1)} MB/s`);
+                    if (snap.etaSec !== null && snap.etaSec > 0) {
+                      speedParts.push(`~${formatDurationHuman(snap.etaSec)}`);
+                    }
+                  }
                   setStatusMessage(
-                    `Heron: ${formatMb(p.loadedBytes)} / ${formatMb(p.totalBytes)} (${pct}%)`,
+                    `Heron: ${formatMb(p.loadedBytes)} / ${formatMb(p.totalBytes)} (${speedParts.join(' · ')})`,
                   );
                 } else if (p.detail) {
                   setDownloadPercent(null);
@@ -825,7 +903,7 @@ export function App() {
 
         if (controller.signal.aborted) return;
 
-        const finalDoc = await runIncrementalDocumentPipeline(
+        await runIncrementalDocumentPipeline(
           nextSource,
           pdfClient,
           analyzer,
@@ -864,9 +942,9 @@ export function App() {
         );
 
         if (!controller.signal.aborted) {
-          // Default long PDFs (> 3 pages, e.g. 60-page newspapers or 120-page theses) to
-          // 'page' export so clicking Download Audio completes in ~15–30s instead of hours.
-          setExportScope(finalDoc.pageCount > 3 ? 'page' : 'all');
+          // Default to full-document export for offline/flight audiobook listening;
+          // page & next-10-pages slices remain one click away in the side drawer.
+          setExportScope('all');
           setDocScanComplete(true);
         }
       } catch (err) {
@@ -1305,19 +1383,38 @@ export function App() {
               ← {source ? t.aboutBackToReader : t.aboutBack}
             </button>
           ) : isDocumentReady && doc ? (
-            <span
-              className={`status-chip ${!docScanComplete && doc.processedPages < doc.pageCount ? 'status-chip-streaming' : ''}`}
-              data-testid="doc-status"
-            >
-              {!docScanComplete && doc.processedPages < doc.pageCount ? (
-                <>
-                  <span className="streaming-dot" aria-hidden="true" />
-                  {t.streamingPagesChip(doc.processedPages, doc.pageCount, doc.language)}
-                </>
-              ) : (
-                t.readyPages(doc.pageCount, doc.language, doc.analyzerUsed)
+            <>
+              {!doc.isScanned && view === 'reader' && (
+                <button
+                  type="button"
+                  className={`btn-secondary focus-toggle-btn ${focusMode ? 'btn-active' : ''}`}
+                  aria-pressed={focusMode}
+                  aria-label={t.focusModeLabel}
+                  title={t.focusModeTooltip}
+                  data-testid="topbar-focus-toggle"
+                  onClick={() => setFocusMode((f) => !f)}
+                >
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.5" />
+                    <circle cx="8" cy="8" r="2.2" fill="currentColor" />
+                  </svg>
+                  <span className="focus-toggle-label">{t.focusModeLabel}</span>
+                </button>
               )}
-            </span>
+              <span
+                className={`status-chip ${!docScanComplete && doc.processedPages < doc.pageCount ? 'status-chip-streaming' : ''}`}
+                data-testid="doc-status"
+              >
+                {!docScanComplete && doc.processedPages < doc.pageCount ? (
+                  <>
+                    <span className="streaming-dot" aria-hidden="true" />
+                    {t.streamingPagesChip(doc.processedPages, doc.pageCount, doc.language)}
+                  </>
+                ) : (
+                  t.readyPages(doc.pageCount, doc.language, doc.analyzerUsed)
+                )}
+              </span>
+            </>
           ) : null}
         </div>
       </header>
@@ -1342,6 +1439,11 @@ export function App() {
                         exportProgress.durationSec,
                         exportProgress.etaSec,
                       )}
+                {wakeLockActive && (
+                  <span className="wakelock-pill" data-testid="wakelock-badge">
+                    🔒 {t.exportWakeLockBadge}
+                  </span>
+                )}
               </span>
               <button
                 type="button"
@@ -1408,6 +1510,7 @@ export function App() {
         analyzerMode={analyzerMode}
         backend={backend}
         fontSizePx={fontSizePx}
+        focusMode={focusMode}
         theme={theme}
         uiLang={uiLang}
         activeSummarizerId={activeSummarizerId}
@@ -1427,6 +1530,7 @@ export function App() {
         onAnalyzerChange={handleAnalyzerChange}
         onBackendChange={handleBackendChange}
         onFontSizeChange={setFontSizePx}
+        onFocusModeChange={setFocusMode}
         onThemeChange={setTheme}
         onUiLangChange={setUiLang}
         onToggleVlmOptIn={() => {
@@ -1670,6 +1774,12 @@ export function App() {
               <ReaderView
                 doc={doc}
                 fontSizePx={fontSizePx}
+                focusMode={focusMode}
+                hasActiveReading={
+                  playerState.status === 'playing' ||
+                  playerState.status === 'buffering' ||
+                  (playerState.status === 'paused' && Boolean(playerState.activeSentenceId))
+                }
                 messages={t}
                 onSelectSentence={handleSelectSentence}
               />

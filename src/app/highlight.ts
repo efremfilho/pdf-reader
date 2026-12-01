@@ -28,15 +28,45 @@ function createHighlight(range: Range): unknown | null {
 
 export class ReaderHighlighter {
   private activeSentenceEl: HTMLElement | null = null;
+  private activeBlockEl: HTMLElement | null = null;
   private activeSentenceId: string | null = null;
   private activeWordKey: string | null = null;
 
+  private scrollToReadingSweetSpot(el: HTMLElement): void {
+    const container = el.closest<HTMLElement>('.main-scroll');
+    if (container && typeof container.scrollTo === 'function') {
+      const scRect = container.getBoundingClientRect();
+      const elRect = el.getBoundingClientRect();
+      if (scRect.height > 120) {
+        const relTop = (elRect.top - scRect.top) / scRect.height;
+        const relBottom = (elRect.bottom - scRect.top) / scRect.height;
+        // Keep reading flow calm: skip jittery micro-scrolls when the active sentence
+        // already sits comfortably inside the middle eye-level reading band (22%–66%).
+        if (relTop >= 0.22 && relBottom <= 0.66) {
+          return;
+        }
+        // Position the active sentence around 36% from the top (eye-level sweet spot,
+        // leaving ~64% upcoming context visible below just like Speechify).
+        const targetTop = Math.max(
+          0,
+          container.scrollTop + (elRect.top - scRect.top) - scRect.height * 0.36,
+        );
+        container.scrollTo({ top: targetTop, behavior: 'smooth' });
+        return;
+      }
+    }
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
   /**
-   * Highlights the sentence element matching `sentenceId` and optionally scrolls
-   * it smoothly to the center of the viewport when auto-follow is enabled.
+   * Highlights the sentence element matching `sentenceId`, tags its parent block
+   * for Speechify-style Focus Mode, and smoothly scrolls into the reading sweet spot.
    */
   setActiveSentence(sentenceId: string | null, autoScroll: boolean): HTMLElement | null {
     if (this.activeSentenceId === sentenceId && this.activeSentenceEl?.isConnected) {
+      if (autoScroll) {
+        this.scrollToReadingSweetSpot(this.activeSentenceEl);
+      }
       return this.activeSentenceEl;
     }
 
@@ -44,6 +74,10 @@ export class ReaderHighlighter {
       delete this.activeSentenceEl.dataset.activeSentence;
       this.activeSentenceEl.removeAttribute('aria-current');
       this.activeSentenceEl = null;
+    }
+    if (this.activeBlockEl) {
+      delete this.activeBlockEl.dataset.activeBlock;
+      this.activeBlockEl = null;
     }
     this.activeSentenceId = sentenceId;
     this.activeWordKey = null;
@@ -67,6 +101,12 @@ export class ReaderHighlighter {
     el.setAttribute('aria-current', 'location');
     this.activeSentenceEl = el;
 
+    const blockEl = el.closest<HTMLElement>('[data-block-id]');
+    if (blockEl) {
+      blockEl.dataset.activeBlock = 'true';
+      this.activeBlockEl = blockEl;
+    }
+
     if (registry) {
       const range = document.createRange();
       range.selectNodeContents(el);
@@ -75,7 +115,7 @@ export class ReaderHighlighter {
     }
 
     if (autoScroll) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      this.scrollToReadingSweetSpot(el);
     }
 
     return el;
@@ -131,6 +171,10 @@ export class ReaderHighlighter {
       delete this.activeSentenceEl.dataset.activeWord;
       this.activeSentenceEl.removeAttribute('aria-current');
       this.activeSentenceEl = null;
+    }
+    if (this.activeBlockEl) {
+      delete this.activeBlockEl.dataset.activeBlock;
+      this.activeBlockEl = null;
     }
     this.activeSentenceId = null;
     this.activeWordKey = null;
