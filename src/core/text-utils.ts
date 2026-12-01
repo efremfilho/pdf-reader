@@ -141,9 +141,54 @@ export function extractWordSpans(text: string, lang: string): WordSpan[] {
 }
 
 /**
+ * Splits an overly long sentence (> `maxChars`) at natural clause punctuation
+ * (`; `, `: `, ` — `, ` – `, `, `) or whitespace so individual TTS synthesis
+ * items stay snappy (< ~12s audio / ~1 chunk) instead of blocking playback on
+ * 400–2000 character legal, academic, or newspaper sentences.
+ */
+const MAX_SPOKEN_SENTENCE_CHARS = 165;
+
+function splitLongSentenceClauses(text: string, maxChars = MAX_SPOKEN_SENTENCE_CHARS): string[] {
+  const clean = text.trim();
+  if (clean.length <= maxChars) return [clean];
+
+  const out: string[] = [];
+  let rem = clean;
+
+  while (rem.length > maxChars) {
+    // Avoid creating a tiny trailing fragment (< 35 chars) when the total is only slightly over.
+    if (rem.length <= maxChars + 30) {
+      break;
+    }
+
+    const slice = rem.slice(0, maxChars);
+    let splitAt = -1;
+    const minSplit = Math.floor(maxChars * 0.42);
+    for (const sep of ['; ', ': ', ' — ', ' – ', ' - ', ', ', ' ']) {
+      const idx = slice.lastIndexOf(sep);
+      if (idx >= minSplit && rem.length - (idx + sep.length) >= 30) {
+        splitAt = idx + sep.length;
+        break;
+      }
+    }
+    if (splitAt <= 0) {
+      const spaceIdx = slice.lastIndexOf(' ');
+      splitAt = spaceIdx >= minSplit ? spaceIdx + 1 : maxChars;
+    }
+    const part = rem.slice(0, splitAt).trim();
+    if (part) out.push(part);
+    rem = rem.slice(splitAt).trim();
+  }
+
+  if (rem) out.push(rem);
+  return out;
+}
+
+/**
  * Splits block text into sentences using `Intl.Segmenter`, repairing false breaks
  * caused by common academic and Portuguese/English abbreviations (`et al.`, `Fig.`,
- * `e.g.`, `i.e.`, `p. ex.`, numbered prefixes like `1.`).
+ * `e.g.`, `i.e.`, `p. ex.`, numbered prefixes like `1.`) and splitting giant
+ * multi-clause sentences (> 200 chars) at natural punctuation boundaries.
  */
 export function splitSentences(text: string, lang: string, blockId: string): Sentence[] {
   const cleaned = text.replace(/\s+/g, ' ').trim();
@@ -192,7 +237,14 @@ export function splitSentences(text: string, lang: string, blockId: string): Sen
     merged.push(trimmed);
   }
 
-  return merged.map((displayText, index) => ({
+  const bounded: string[] = [];
+  for (const sent of merged) {
+    for (const clause of splitLongSentenceClauses(sent)) {
+      bounded.push(clause);
+    }
+  }
+
+  return bounded.map((displayText, index) => ({
     id: `${blockId}-s${index}`,
     displayText,
     spokenText: displayText,

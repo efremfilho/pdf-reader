@@ -38,6 +38,11 @@ export class MultiTtsEngine implements TtsEngine {
     return target.isLoaded ? target.isLoaded(voice) : false;
   }
 
+  getConcurrency(voice?: string): number {
+    const target = this.pickEngine(voice);
+    return target.getConcurrency ? target.getConcurrency(voice) : 1;
+  }
+
   displayNameForVoice(voice?: string): string {
     if (voice && isRapidoVoice(voice) && this.rapido) return 'Rápido PT-BR';
     if (voice && isKokoroVoice(voice)) return 'Kokoro 82M';

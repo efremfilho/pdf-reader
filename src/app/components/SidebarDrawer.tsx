@@ -6,7 +6,27 @@ import { InfoTooltip } from './InfoTooltip.tsx';
 
 type ActiveView = 'reader' | 'layout' | 'about';
 
-export type AudioExportScope = 'all' | 'page' | 'from-current';
+export type AudioExportScope = 'all' | 'page' | 'next-10' | 'from-current';
+
+export interface ExportScopeSummary {
+  totalPages: number;
+  currentPage: number;
+  nextRangeEndPage: number;
+  allSec: number;
+  pageSec: number;
+  nextRangeSec: number;
+  fromCurrentSec: number;
+}
+
+function formatApproxDuration(sec: number): string {
+  const safe = Math.max(1, Math.round(sec));
+  if (safe < 60) return `~${safe}s`;
+  const totalMin = Math.round(safe / 60);
+  if (totalMin < 60) return `~${totalMin} min`;
+  const hrs = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  return mins > 0 ? `~${hrs}h ${mins}min` : `~${hrs}h`;
+}
 
 interface SidebarDrawerProps {
   open: boolean;
@@ -17,7 +37,7 @@ interface SidebarDrawerProps {
   isExportingAudio: boolean;
   hasReadingQueue: boolean;
   exportScope: AudioExportScope;
-  currentPageNumber: number;
+  exportSummary: ExportScopeSummary;
   view: ActiveView;
   copied: boolean;
   analyzerMode: LayoutAnalyzerMode;
@@ -54,7 +74,7 @@ export function SidebarDrawer({
   isExportingAudio,
   hasReadingQueue,
   exportScope,
-  currentPageNumber,
+  exportSummary,
   view,
   copied,
   analyzerMode,
@@ -219,10 +239,47 @@ export function SidebarDrawer({
                     value={exportScope}
                     onChange={(e) => onExportScopeChange(e.target.value as AudioExportScope)}
                   >
-                    <option value="all">{messages.exportScopeAll}</option>
-                    <option value="page">{messages.exportScopePage(currentPageNumber)}</option>
-                    <option value="from-current">{messages.exportScopeFromHere}</option>
+                    <option value="all">
+                      {messages.exportScopeAll(
+                        exportSummary.totalPages,
+                        formatApproxDuration(exportSummary.allSec),
+                      )}
+                    </option>
+                    <option value="page">
+                      {messages.exportScopePage(
+                        exportSummary.currentPage,
+                        formatApproxDuration(exportSummary.pageSec),
+                      )}
+                    </option>
+                    {exportSummary.totalPages > 2 &&
+                      exportSummary.nextRangeEndPage > exportSummary.currentPage && (
+                        <option value="next-10">
+                          {messages.exportScopeNextPages(
+                            exportSummary.currentPage,
+                            exportSummary.nextRangeEndPage,
+                            formatApproxDuration(exportSummary.nextRangeSec),
+                          )}
+                        </option>
+                      )}
+                    <option value="from-current">
+                      {messages.exportScopeFromHere(formatApproxDuration(exportSummary.fromCurrentSec))}
+                    </option>
                   </select>
+                  {(() => {
+                    const activeSec =
+                      exportScope === 'page'
+                        ? exportSummary.pageSec
+                        : exportScope === 'next-10'
+                          ? exportSummary.nextRangeSec
+                          : exportScope === 'from-current'
+                            ? exportSummary.fromCurrentSec
+                            : exportSummary.allSec;
+                    return activeSec >= 25 * 60 ? (
+                      <span className="muted-small" data-testid="export-long-hint">
+                        {messages.exportLongHint(formatApproxDuration(activeSec))}
+                      </span>
+                    ) : null;
+                  })()}
                 </div>
 
                 <button
@@ -235,7 +292,37 @@ export function SidebarDrawer({
                     onClose();
                   }}
                 >
-                  {messages.downloadAudio}
+                  {(() => {
+                    if (!hasReadingQueue) return messages.downloadAudio;
+                    if (exportScope === 'page') {
+                      return messages.exportButtonLabel(
+                        messages.exportScopeShortPage(exportSummary.currentPage),
+                        formatApproxDuration(exportSummary.pageSec),
+                      );
+                    }
+                    if (
+                      exportScope === 'next-10' &&
+                      exportSummary.nextRangeEndPage > exportSummary.currentPage
+                    ) {
+                      return messages.exportButtonLabel(
+                        messages.exportScopeShortNextPages(
+                          exportSummary.currentPage,
+                          exportSummary.nextRangeEndPage,
+                        ),
+                        formatApproxDuration(exportSummary.nextRangeSec),
+                      );
+                    }
+                    if (exportScope === 'from-current') {
+                      return messages.exportButtonLabel(
+                        messages.exportScopeShortFromHere,
+                        formatApproxDuration(exportSummary.fromCurrentSec),
+                      );
+                    }
+                    return messages.exportButtonLabel(
+                      messages.exportScopeShortAll,
+                      formatApproxDuration(exportSummary.allSec),
+                    );
+                  })()}
                 </button>
 
                 <button

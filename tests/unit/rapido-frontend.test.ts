@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { RapidoTtsEngine, type RapidoWorkerAdapter } from '../../src/core/tts/rapido-engine.ts';
 import {
   buildRapidoFrameLayout,
   buildRapidoWordLayout,
@@ -104,5 +105,70 @@ describe('Rápido PT-BR text frontend & native word layout', () => {
     sq.setQueue(items, 'pt', 'rapido:2');
     expect(cancelledCount).toBeGreaterThanOrEqual(1);
     expect(sq.getBufferedAheadStats(0, true)).toEqual({ count: 0, durationSec: 0 });
+  });
+
+  it('dispatches concurrent SynthesisQueue work across primary WebGPU and helper WASM Rapido workers', async () => {
+    const workerCalls: Array<{ slot: number; backend: string; text: string }> = [];
+    const backends: string[] = [];
+    let workerSeq = 0;
+
+    const createAdapter = (): RapidoWorkerAdapter => {
+      const slot = workerSeq++;
+      return {
+        init: vi.fn(async (backend) => {
+          backends.push(backend);
+          return {
+            actualBackend: backend,
+            dtypeDescription: backend === 'webgpu' ? 'int8+webgpu' : 'int8-wasm',
+            downloadBytes: 0,
+            loadMs: 5,
+          };
+        }),
+        synthesize: vi.fn(async (text) => {
+          workerCalls.push({ slot, backend: backends[slot] ?? 'wasm', text });
+          await new Promise((r) => setTimeout(r, slot === 0 ? 15 : 25));
+          return {
+            pcm: new Float32Array(48_000).fill(0.1),
+            sampleRate: 48_000,
+            audioDurationSec: 1.0,
+            synthMs: 15,
+            rtf: 0.015,
+            wordTimings: [],
+          };
+        }),
+        cancelPending: vi.fn(),
+        terminate: vi.fn(),
+      };
+    };
+
+    const engine = new RapidoTtsEngine(createAdapter, 'webgpu', 2);
+    await engine.load();
+    // Wait briefly for silent background helper init
+    await new Promise((r) => setTimeout(r, 10));
+    expect(engine.getConcurrency()).toBe(2);
+    expect(backends).toEqual(['webgpu', 'wasm']);
+
+    const items: ReadingQueueItem[] = [0, 1, 2, 3].map((i) => ({
+      queueIndex: i,
+      blockId: `b${i}`,
+      blockType: 'paragraph',
+      pageIndex: 0,
+      sentenceId: `b${i}-s0`,
+      displayText: `Frase ${i + 1}.`,
+      spokenText: `Frase ${i + 1}.`,
+      displayWords: [],
+      estimatedDurationSec: 1,
+    }));
+
+    const sq = new SynthesisQueue(engine, {}, 10);
+    sq.setQueue(items, 'pt', 'rapido:0');
+    await sq.prebufferRange(0, 4, 10);
+
+    // Both primary (slot 0, webgpu) and helper (slot 1, wasm) synthesized items in parallel!
+    expect(workerCalls.some((c) => c.slot === 0)).toBe(true);
+    expect(workerCalls.some((c) => c.slot === 1)).toBe(true);
+    expect(new Set(workerCalls.map((c) => c.text)).size).toBe(4);
+    expect(sq.getBufferedAheadStats(0, true).count).toBe(4);
+    engine.dispose();
   });
 });

@@ -58,12 +58,14 @@ export class SynthesisQueue {
   private lang = 'en';
   private voice = 'F1';
   private anchorIndex = 0;
+  private maxIndexLimit: number | null = null;
   private generation = 0;
   private running = false;
 
   private cache = new Map<string, SynthesizedClip>();
+  private inFlightKeys = new Set<string>();
   private waiters = new Map<string, Array<{ resolve: (c: SynthesizedClip) => void; reject: (e: Error) => void }>>();
-  private activePumpPromise: Promise<void> | null = null;
+  private activeWorkers = 0;
   private priorityKey: string | null = null;
 
   constructor(
@@ -189,7 +191,9 @@ export class SynthesisQueue {
     const start = Math.max(0, Math.min(this.queue.length - 1, startIndex));
     const planned = Math.min(maxClips, this.queue.length - start);
     const prevLookahead = this.activeLookaheadSec;
-    this.activeLookaheadSec = 0; // Only synthesize explicitly requested clips during prebufferRange.
+    const prevMaxLimit = this.maxIndexLimit;
+    this.activeLookaheadSec = Math.max(1, targetSec);
+    this.maxIndexLimit = start + planned;
     let firstClip: SynthesizedClip | null = null;
     let totalSec = 0;
 
@@ -209,6 +213,7 @@ export class SynthesisQueue {
     } finally {
       this.running = false;
       this.activeLookaheadSec = prevLookahead;
+      this.maxIndexLimit = prevMaxLimit;
     }
     return firstClip;
   }
@@ -222,6 +227,7 @@ export class SynthesisQueue {
 
   clearAll(): void {
     this.running = false;
+    this.maxIndexLimit = null;
     this.generation++;
     this.priorityKey = null;
     this.engine.cancelPending?.();
@@ -268,14 +274,22 @@ export class SynthesisQueue {
     this.waiters.clear();
   }
 
+  private getTargetConcurrency(): number {
+    return Math.max(1, this.engine.getConcurrency?.(this.voice) ?? 1);
+  }
+
   private kickPump(): void {
-    if (this.activePumpPromise) return;
-    this.activePumpPromise = this.pumpLoop().finally(() => {
-      this.activePumpPromise = null;
-      if (this.running && this.pickNextIndex() !== -1) {
-        this.kickPump();
-      }
-    });
+    const maxWorkers = this.getTargetConcurrency();
+    while (this.running && this.activeWorkers < maxWorkers) {
+      if (this.pickNextIndex() === -1) break;
+      this.activeWorkers++;
+      void this.pumpWorker().finally(() => {
+        this.activeWorkers--;
+        if (this.running && this.pickNextIndex() !== -1) {
+          this.kickPump();
+        }
+      });
+    }
   }
 
   private pickNextIndex(): number {
@@ -284,21 +298,34 @@ export class SynthesisQueue {
     if (this.priorityKey) {
       for (let i = 0; i < this.queue.length; i++) {
         const it = this.queue[i]!;
-        if (this.makeContentKey(it.spokenText) === this.priorityKey) {
-          if (!this.cache.has(this.priorityKey)) return i;
-          this.priorityKey = null;
+        const key = this.makeContentKey(it.spokenText);
+        if (key === this.priorityKey) {
+          if (this.cache.has(key)) {
+            this.priorityKey = null;
+            break;
+          }
+          if (!this.inFlightKeys.has(key)) {
+            return i;
+          }
           break;
         }
       }
     }
 
     let bufferedAhead = 0;
-    for (let i = this.anchorIndex; i < this.queue.length; i++) {
+    const upperBound =
+      this.maxIndexLimit !== null
+        ? Math.min(this.queue.length, this.maxIndexLimit)
+        : this.queue.length;
+    for (let i = this.anchorIndex; i < upperBound; i++) {
       const item = this.queue[i]!;
       const key = this.makeContentKey(item.spokenText);
       const cached = this.cache.get(key);
       if (cached) {
         bufferedAhead += cached.durationSec;
+        if (bufferedAhead >= this.activeLookaheadSec) return -1;
+      } else if (this.inFlightKeys.has(key)) {
+        bufferedAhead += item.estimatedDurationSec;
         if (bufferedAhead >= this.activeLookaheadSec) return -1;
       } else {
         return i;
@@ -324,7 +351,7 @@ export class SynthesisQueue {
     }
   }
 
-  private async pumpLoop(): Promise<void> {
+  private async pumpWorker(): Promise<void> {
     while (this.running) {
       const targetIdx = this.pickNextIndex();
       if (targetIdx === -1) return;
@@ -333,13 +360,17 @@ export class SynthesisQueue {
       const lang = this.lang;
       const voice = this.voice;
       const key = this.makeContentKey(item.spokenText, lang, voice);
+      if (this.inFlightKeys.has(key) || this.cache.has(key)) continue;
+
       const genAtStart = this.generation;
+      const isPriority = key === this.priorityKey || targetIdx === this.anchorIndex;
+      this.inFlightKeys.add(key);
 
       try {
         const result = await this.engine.synthesize(item.spokenText, {
           lang,
           voice,
-          numInferenceSteps: 5,
+          priority: isPriority,
         });
 
         const bounds = detectSpeechBounds(result.pcm, result.sampleRate);
@@ -406,6 +437,8 @@ export class SynthesisQueue {
         }
         this.callbacks.onError?.(error);
         return;
+      } finally {
+        this.inFlightKeys.delete(key);
       }
     }
   }

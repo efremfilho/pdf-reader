@@ -61,4 +61,16 @@ describe('text-utils', () => {
     expect(ptSents[0]!.displayText).toContain('p. ex. Fig. 1');
     expect(ptSents[0]!.displayText).toContain('Silva et al.');
   });
+
+  it('splits overly long multi-clause sentences into <= 200-char spoken clauses without losing words', () => {
+    const giant =
+      'Este estudo investiga como a abundância de vídeos gerados por automação altera a dinâmica da atenção no YouTube, comparando canais artesanais produzidos manualmente por criadores independentes, canais sistematizados com equipes editoriais dedicadas, e canais totalmente automatizados que publicam dezenas de vídeos por semana em busca de receita publicitária de curto prazo.';
+    const sents = splitSentences(giant, 'pt', 'b-long');
+    expect(sents.length).toBeGreaterThanOrEqual(2);
+    for (const s of sents) {
+      expect(s.displayText.length).toBeLessThanOrEqual(200);
+      expect(s.words.length).toBeGreaterThan(3);
+    }
+    expect(sents.map((s) => s.displayText).join(' ')).toBe(giant);
+  });
 });

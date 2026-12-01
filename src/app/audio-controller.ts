@@ -394,16 +394,17 @@ export class SynchronizedAudioPlayer {
       }
 
       if (token !== this.playToken) return;
-      // Pre-synthesize the initial audio buffer (up to 3 sentences or >= 14s, or 100% of
-      // short documents) so Play starts immediately with real audio runway ahead.
+      // Pre-synthesize the initial audio buffer (up to 6 sentences or >= 18s of real speech,
+      // whichever comes first) so Play starts immediately with deep runway even when a PDF
+      // opens with short cover-page lines followed by a dense title/abstract.
       this.prebufferCurrent = 0;
-      this.prebufferTotal = Math.min(3, Math.max(1, this.queue.length - targetIdx));
+      this.prebufferTotal = Math.min(6, Math.max(1, this.queue.length - targetIdx));
       this.emitState();
 
       const firstClip = await this.synthQueue.prebufferRange(
         targetIdx,
-        3,
-        14,
+        6,
+        18,
         (doneCount, plannedCount) => {
           if (token !== this.playToken) return;
           this.prebufferCurrent = doneCount;

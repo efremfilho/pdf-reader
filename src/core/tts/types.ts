@@ -24,6 +24,8 @@ export interface TtsSynthesizeOptions {
   voice: string;
   lang: string;
   numInferenceSteps?: number;
+  /** Hint that this utterance is needed immediately (routes to fastest worker slot). */
+  priority?: boolean;
 }
 
 export interface TtsSynthesisResult {
@@ -40,6 +42,8 @@ export interface TtsEngine {
   readonly id: string;
   load(onProgress?: (progress: ProgressPayload) => void, voice?: string): Promise<void>;
   isLoaded?(voice?: string): boolean;
+  /** Number of concurrent synthesis calls this engine can process in parallel (defaults to 1). */
+  getConcurrency?(voice?: string): number;
   displayNameForVoice?(voice?: string): string;
   sampleRateForVoice?(voice?: string): number;
   voices(lang: string): TtsVoiceInfo[];

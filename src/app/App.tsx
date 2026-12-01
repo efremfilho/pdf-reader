@@ -43,7 +43,11 @@ import { InfoTooltip } from './components/InfoTooltip.tsx';
 import { LayoutView } from './components/LayoutView.tsx';
 import { PlayerBar } from './components/PlayerBar.tsx';
 import { ReaderView } from './components/ReaderView.tsx';
-import { SidebarDrawer, type AudioExportScope } from './components/SidebarDrawer.tsx';
+import {
+  SidebarDrawer,
+  type AudioExportScope,
+  type ExportScopeSummary,
+} from './components/SidebarDrawer.tsx';
 import { UnifiedLoader } from './components/UnifiedLoader.tsx';
 import { detectUiLang, getMessages, type AboutSectionId, type UiLang } from './i18n.ts';
 import {
@@ -285,6 +289,35 @@ export function App() {
   const isUnifiedLoading = Boolean(source && !errorMessage && !isDocumentReady);
   const currentPageNumber =
     (readingQueue[playerState.currentIndex]?.pageIndex ?? 0) + 1;
+
+  const exportSummary = useMemo<ExportScopeSummary>(() => {
+    const totalPages = Math.max(1, doc?.pageCount ?? 1);
+    const activePageIdx = Math.max(0, currentPageNumber - 1);
+    const nextRangeEndIdx = Math.min(totalPages - 1, activePageIdx + 9);
+    let allSec = 0;
+    let pageSec = 0;
+    let nextRangeSec = 0;
+    let fromCurrentSec = 0;
+    for (let i = 0; i < readingQueue.length; i++) {
+      const item = readingQueue[i]!;
+      const dur = item.estimatedDurationSec;
+      allSec += dur;
+      if (item.pageIndex === activePageIdx) pageSec += dur;
+      if (item.pageIndex >= activePageIdx && item.pageIndex <= nextRangeEndIdx) {
+        nextRangeSec += dur;
+      }
+      if (i >= playerState.currentIndex) fromCurrentSec += dur;
+    }
+    return {
+      totalPages,
+      currentPage: currentPageNumber,
+      nextRangeEndPage: nextRangeEndIdx + 1,
+      allSec,
+      pageSec,
+      nextRangeSec,
+      fromCurrentSec,
+    };
+  }, [currentPageNumber, doc?.pageCount, playerState.currentIndex, readingQueue]);
 
   // Keep current reading block index updated for ahead-of-reading background summarization.
   useEffect(() => {
@@ -985,6 +1018,17 @@ export function App() {
         targetQueue = pageSlice;
         exportBaseName = source.name.replace(/\.pdf$/i, '') + `-p${activePageIdx + 1}.pdf`;
       }
+    } else if (exportScope === 'next-10') {
+      const endPageIdx = Math.min(doc.pageCount - 1, activePageIdx + 9);
+      const rangeSlice = readingQueue.filter(
+        (item) => item.pageIndex >= activePageIdx && item.pageIndex <= endPageIdx,
+      );
+      if (rangeSlice.length > 0) {
+        targetQueue = rangeSlice;
+        exportBaseName =
+          source.name.replace(/\.pdf$/i, '') +
+          `-p${activePageIdx + 1}-${endPageIdx + 1}.pdf`;
+      }
     } else if (exportScope === 'from-current' && playerState.currentIndex > 0) {
       const restSlice = readingQueue.slice(playerState.currentIndex);
       if (restSlice.length > 0) {
@@ -1004,29 +1048,31 @@ export function App() {
     const encoder = createAudioExportWorkerClient();
 
     // Spawn a memory-aware ephemeral WASM worker pool so multi-core devices synthesize
-    // batches in parallel even without COOP/COEP SharedArrayBuffer headers (e.g. GitHub Pages).
+    // batches in parallel without pthread spinlocks or COOP/COEP headers.
     const uncachedCount = targetQueue.reduce(
       (acc, q) => acc + (player.getCachedClip(q.sentenceId, q.spokenText) ? 0 : 1),
       0,
     );
     const navMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
     const cores = navigator.hardwareConcurrency || 4;
+    const primaryConcurrency = player.getEngine().getConcurrency?.(voice) ?? 1;
     const isHeavyModel = isRapidoVoice(voice);
-    const maxPoolHelpers = isHeavyModel
+    const totalTargetWorkers = isHeavyModel
       ? navMem !== undefined && navMem < 8
-        ? 0
-        : Math.min(2, Math.max(0, Math.floor(cores / 3)))
+        ? primaryConcurrency
+        : Math.min(3, Math.max(primaryConcurrency, Math.floor(cores / 3)))
       : navMem !== undefined && navMem < 4
-        ? 0
+        ? 1
         : navMem !== undefined && navMem < 8
-          ? 1
-          : Math.min(3, Math.max(1, Math.floor(cores / 2)));
+          ? 2
+          : Math.min(4, Math.max(2, Math.floor(cores / 2)));
+    const maxPoolHelpers = Math.max(0, totalTargetWorkers - primaryConcurrency);
     const helperCount = Math.min(maxPoolHelpers, Math.max(0, Math.floor((uncachedCount - 1) / 2)));
     const extraEngines: TtsEngine[] = [];
     for (let i = 0; i < helperCount; i++) {
       extraEngines.push(
         isRapidoVoice(voice)
-          ? new RapidoTtsEngine(() => createRapidoWorkerClient(), 'wasm')
+          ? new RapidoTtsEngine(() => createRapidoWorkerClient(), 'wasm', 1)
           : isKokoroVoice(voice)
             ? new KokoroTtsEngine(() => createKokoroWorkerClient(), 'wasm')
             : new SupertonicTtsEngine(() => createSupertonicWorkerClient(), 'wasm'),
@@ -1356,7 +1402,7 @@ export function App() {
         isExportingAudio={Boolean(exportProgress)}
         hasReadingQueue={readingQueue.length > 0}
         exportScope={exportScope}
-        currentPageNumber={currentPageNumber}
+        exportSummary={exportSummary}
         view={view}
         copied={copied}
         analyzerMode={analyzerMode}

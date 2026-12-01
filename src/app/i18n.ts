@@ -47,9 +47,19 @@ const MESSAGES = {
     downloadMarkdown: 'Download .md',
     downloadAudio: 'Download audio',
     exportScopeLabel: 'Audio export range',
-    exportScopeAll: 'Full document',
-    exportScopePage: (page: number) => `Current page (p. ${page})`,
-    exportScopeFromHere: 'From current sentence onward',
+    exportScopeAll: (pages: number, dur: string) =>
+      `Full document (${pages} ${pages === 1 ? 'p.' : 'pp.'} · ${dur})`,
+    exportScopePage: (page: number, dur: string) => `Current page (p. ${page} · ${dur})`,
+    exportScopeNextPages: (startPage: number, endPage: number, dur: string) =>
+      `Next ${endPage - startPage + 1} pages (pp. ${startPage}–${endPage} · ${dur})`,
+    exportScopeFromHere: (dur: string) => `From current sentence onward (${dur})`,
+    exportButtonLabel: (scopeShort: string, dur: string) => `Download audio · ${scopeShort} (${dur})`,
+    exportScopeShortAll: 'Full doc',
+    exportScopeShortPage: (page: number) => `p. ${page}`,
+    exportScopeShortNextPages: (startPage: number, endPage: number) => `pp. ${startPage}–${endPage}`,
+    exportScopeShortFromHere: 'From here',
+    exportLongHint: (dur: string) =>
+      `Long local export (${dur} of speech). Everything runs in your browser and can be cancelled anytime.`,
     exportingAudio: (cur: number, total: number, fmt: string, audioSec?: number, etaSec?: number) => {
       const pct = total > 0 ? Math.round((cur / total) * 100) : 0;
       const mins = audioSec ? `${Math.floor(audioSec / 60)}:${Math.round(audioSec % 60).toString().padStart(2, '0')} audio` : '';
@@ -277,9 +287,19 @@ const MESSAGES = {
     downloadMarkdown: 'Baixar .md',
     downloadAudio: 'Baixar áudio',
     exportScopeLabel: 'Trecho do áudio',
-    exportScopeAll: 'Documento completo',
-    exportScopePage: (page: number) => `Página atual (pág. ${page})`,
-    exportScopeFromHere: 'Da frase atual até o fim',
+    exportScopeAll: (pages: number, dur: string) =>
+      `Documento completo (${pages} ${pages === 1 ? 'pág.' : 'págs.'} · ${dur})`,
+    exportScopePage: (page: number, dur: string) => `Página atual (pág. ${page} · ${dur})`,
+    exportScopeNextPages: (startPage: number, endPage: number, dur: string) =>
+      `Próximas ${endPage - startPage + 1} páginas (págs. ${startPage}–${endPage} · ${dur})`,
+    exportScopeFromHere: (dur: string) => `Da frase atual até o fim (${dur})`,
+    exportButtonLabel: (scopeShort: string, dur: string) => `Baixar áudio · ${scopeShort} (${dur})`,
+    exportScopeShortAll: 'Documento todo',
+    exportScopeShortPage: (page: number) => `Pág. ${page}`,
+    exportScopeShortNextPages: (startPage: number, endPage: number) => `Págs. ${startPage}–${endPage}`,
+    exportScopeShortFromHere: 'Daqui em diante',
+    exportLongHint: (dur: string) =>
+      `Exportação longa (${dur} de áudio). Tudo roda localmente no navegador e pode ser cancelado a qualquer momento.`,
     exportingAudio: (cur: number, total: number, fmt: string, audioSec?: number, etaSec?: number) => {
       const pct = total > 0 ? Math.round((cur / total) * 100) : 0;
       const mins = audioSec ? `${Math.floor(audioSec / 60)}:${Math.round(audioSec % 60).toString().padStart(2, '0')} gerados` : '';

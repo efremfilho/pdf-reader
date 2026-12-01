@@ -52,10 +52,18 @@ export async function configureSelfHostedOrtWasm(
   dir: 'ort/' | 'ort-tf/',
   wasmFilename: 'ort-wasm-simd-threaded.wasm' | 'ort-wasm-simd-threaded.asyncify.wasm',
   appBaseUrl: string,
+  options?: { forceSingleThread?: boolean },
 ): Promise<void> {
-  const numThreads = self.crossOriginIsolated
-    ? Math.min(self.navigator.hardwareConcurrency || 4, 8)
-    : 1;
+  // On Windows Chrome (especially hybrid Intel P/E-core CPUs), Emscripten WASM
+  // pthreads hit severe futex spinlock regressions (~3-4x slower than 1 thread).
+  // Parallel worker pools with numThreads=1 scale cleanly without spinlocks.
+  const isWindows =
+    typeof self.navigator?.userAgent === 'string' &&
+    /Windows/i.test(self.navigator.userAgent);
+  const numThreads =
+    options?.forceSingleThread || isWindows || !self.crossOriginIsolated
+      ? 1
+      : Math.min(self.navigator.hardwareConcurrency || 4, 4);
   wasmEnv.numThreads = numThreads;
 
   if (numThreads > 1) {

@@ -44,8 +44,8 @@ interface RapidoConfig {
   };
 }
 
-let ortWasmMod: OrtModule | null = null;
-let ortWebGpuMod: OrtModule | null = null;
+let ortMod: OrtModule | null = null;
+let loadedOrtKind: ExecutionBackend | null = null;
 
 let textEncoderSess: OrtNamespace.InferenceSession | null = null;
 let alignerSess: OrtNamespace.InferenceSession | null = null;
@@ -55,7 +55,6 @@ let decoderSess: OrtNamespace.InferenceSession | null = null;
 let decoderOnWebGpu = false;
 let decoderBufferCopy: ArrayBuffer | null = null;
 let loadedBackend: ExecutionBackend | null = null;
-let lastAppBaseUrl = '';
 
 let vocabMap: Record<string, number> = { ...RAPIDO_DEFAULT_VOCAB };
 let latentMean = new Float32Array(64);
@@ -88,31 +87,34 @@ async function probeWebGpu(): Promise<boolean> {
   }
 }
 
-async function loadOrtWasm(appBaseUrl: string): Promise<OrtModule> {
-  if (ortWasmMod) return ortWasmMod;
-  const mod = (await import('onnxruntime-web/wasm')) as unknown as OrtModule;
+/**
+ * Loads a single ONNX Runtime Web build for this worker (`webgpu` OR `wasm`).
+ * Never mix both builds inside the same worker — `onnxruntime-common` shares a
+ * single global backend registry per worker and booting `wasm` first disables
+ * `webgpu` execution provider registration.
+ */
+async function loadOrt(kind: ExecutionBackend, appBaseUrl: string): Promise<OrtModule> {
+  if (ortMod && loadedOrtKind === kind) return ortMod;
+  if (ortMod && loadedOrtKind && loadedOrtKind !== kind) {
+    throw new Error(
+      `Rápido worker already loaded ORT ${loadedOrtKind}; spawn a fresh worker to switch to ${kind}.`,
+    );
+  }
+  const mod =
+    kind === 'webgpu'
+      ? ((await import('onnxruntime-web/webgpu')) as unknown as OrtModule)
+      : ((await import('onnxruntime-web/wasm')) as unknown as OrtModule);
   await configureSelfHostedOrtWasm(
     mod.env.wasm,
     'ort/',
-    'ort-wasm-simd-threaded.wasm',
+    kind === 'webgpu'
+      ? 'ort-wasm-simd-threaded.asyncify.wasm'
+      : 'ort-wasm-simd-threaded.wasm',
     appBaseUrl,
   );
   mod.env.logLevel = 'error';
-  ortWasmMod = mod;
-  return mod;
-}
-
-async function loadOrtWebGpu(appBaseUrl: string): Promise<OrtModule> {
-  if (ortWebGpuMod) return ortWebGpuMod;
-  const mod = (await import('onnxruntime-web/webgpu')) as unknown as OrtModule;
-  await configureSelfHostedOrtWasm(
-    mod.env.wasm,
-    'ort/',
-    'ort-wasm-simd-threaded.asyncify.wasm',
-    appBaseUrl,
-  );
-  mod.env.logLevel = 'error';
-  ortWebGpuMod = mod;
+  ortMod = mod;
+  loadedOrtKind = kind;
   return mod;
 }
 
@@ -137,12 +139,11 @@ function makeGaussianNoise(len: number, seed = 0): Float32Array {
 }
 
 async function fallbackDecoderToWasm(): Promise<void> {
-  if (!decoderOnWebGpu || !decoderBufferCopy) return;
-  const wasmOrt = await loadOrtWasm(lastAppBaseUrl);
+  if (!decoderOnWebGpu || !decoderBufferCopy || !ortMod) return;
   if (decoderSess) {
     await decoderSess.release().catch(() => {});
   }
-  decoderSess = await wasmOrt.InferenceSession.create(decoderBufferCopy, {
+  decoderSess = await ortMod.InferenceSession.create(decoderBufferCopy, {
     executionProviders: ['wasm'],
     logSeverityLevel: 3,
   });
@@ -157,8 +158,7 @@ async function synthesizeChunk(
   steps: number,
   timeOffsetSec: number,
 ): Promise<{ pcm: Float32Array; wordTimings: WordTiming[] }> {
-  const wasmOrt = ortWasmMod!;
-  const decOrt = decoderOnWebGpu && ortWebGpuMod ? ortWebGpuMod : wasmOrt;
+  const ort = ortMod!;
 
   const layout = buildRapidoWordLayout(normalizedChunk, vocabMap);
   const L = layout.tokenIds.length;
@@ -166,7 +166,7 @@ async function synthesizeChunk(
     return { pcm: new Float32Array(0), wordTimings: [] };
   }
 
-  const idsTensor = new wasmOrt.Tensor(
+  const idsTensor = new ort.Tensor(
     'int64',
     BigInt64Array.from(layout.tokenIds.map((x) => BigInt(x))),
     [1, L],
@@ -187,17 +187,17 @@ async function synthesizeChunk(
   const alignOut = await alignerSess!.run({
     features,
     durations,
-    word: new wasmOrt.Tensor('int64', layout.word, [1, L]),
-    word_start: new wasmOrt.Tensor('int64', layout.wordStart, [1, L]),
-    frame_word: new wasmOrt.Tensor('int64', frameWord, [1, totalFrames]),
-    frame_pos: new wasmOrt.Tensor('float32', framePos, [1, totalFrames]),
-    speaker: new wasmOrt.Tensor('int64', BigInt64Array.from([BigInt(speakerId)]), [1]),
+    word: new ort.Tensor('int64', layout.word, [1, L]),
+    word_start: new ort.Tensor('int64', layout.wordStart, [1, L]),
+    frame_word: new ort.Tensor('int64', frameWord, [1, totalFrames]),
+    frame_pos: new ort.Tensor('float32', framePos, [1, totalFrames]),
+    speaker: new ort.Tensor('int64', BigInt64Array.from([BigInt(speakerId)]), [1]),
   });
   const condition = alignOut[alignerSess!.outputNames[0]!]!;
 
   const dim = latentMean.length;
   const x = makeGaussianNoise(totalFrames * dim, defaultSeed);
-  const guidance = new wasmOrt.Tensor('float32', new Float32Array([defaultGuidance]), [1]);
+  const guidance = new ort.Tensor('float32', new Float32Array([defaultGuidance]), [1]);
   const flowOutName = flowModelSess!.outputNames[0]!;
   const h = 1.0 / steps;
   const xMid = new Float32Array(x.length);
@@ -207,9 +207,9 @@ async function synthesizeChunk(
     const mid = a + h / 2;
 
     const v1Out = await flowModelSess!.run({
-      x: new wasmOrt.Tensor('float32', x, [1, totalFrames, dim]),
+      x: new ort.Tensor('float32', x, [1, totalFrames, dim]),
       condition,
-      t: new wasmOrt.Tensor('float32', new Float32Array([a]), [1]),
+      t: new ort.Tensor('float32', new Float32Array([a]), [1]),
       guidance,
     });
     const v1 = v1Out[flowOutName]!.data as Float32Array;
@@ -218,9 +218,9 @@ async function synthesizeChunk(
     }
 
     const v2Out = await flowModelSess!.run({
-      x: new wasmOrt.Tensor('float32', xMid, [1, totalFrames, dim]),
+      x: new ort.Tensor('float32', xMid, [1, totalFrames, dim]),
       condition,
-      t: new wasmOrt.Tensor('float32', new Float32Array([mid]), [1]),
+      t: new ort.Tensor('float32', new Float32Array([mid]), [1]),
       guidance,
     });
     const v2 = v2Out[flowOutName]!.data as Float32Array;
@@ -238,9 +238,9 @@ async function synthesizeChunk(
     }
   }
 
-  const runDecode = async (ortMod: OrtModule): Promise<Float32Array> => {
+  const runDecode = async (): Promise<Float32Array> => {
     const decOut = await decoderSess!.run({
-      latents: new ortMod.Tensor('float32', latents, [1, dim, totalFrames]),
+      latents: new ort.Tensor('float32', latents, [1, dim, totalFrames]),
     });
     const wave = decOut[decoderSess!.outputNames[0]!]!;
     return wave.data instanceof Float32Array
@@ -250,16 +250,16 @@ async function synthesizeChunk(
 
   let pcm: Float32Array;
   try {
-    pcm = await runDecode(decOrt);
+    pcm = await runDecode();
     const health = analyzePcmHealth(pcm, true);
     if (!health.isHealthy && decoderOnWebGpu) {
       await fallbackDecoderToWasm();
-      pcm = await runDecode(wasmOrt);
+      pcm = await runDecode();
     }
   } catch (err) {
     if (decoderOnWebGpu) {
       await fallbackDecoderToWasm();
-      pcm = await runDecode(wasmOrt);
+      pcm = await runDecode();
     } else {
       throw err;
     }
@@ -289,7 +289,6 @@ async function handleRequest(req: TtsWorkerRequest, enqueuedEpoch: number): Prom
     const t0 = performance.now();
     try {
       const base = (req.modelBaseUrl || MODEL_BASE_URL).replace(/\/+$/, '');
-      lastAppBaseUrl = req.appBaseUrl;
 
       if (textEncoderSess && alignerSess && flowModelSess && decoderSess && loadedBackend) {
         post({
@@ -383,27 +382,28 @@ async function handleRequest(req: TtsWorkerRequest, enqueuedEpoch: number): Prom
         progress: { stage: 'session', detail: 'Inicializando Rápido PT-BR…' },
       });
 
-      const wasmOrt = await loadOrtWasm(req.appBaseUrl);
+      // Probe WebGPU BEFORE loading ONNX Runtime so this worker loads exactly ONE
+      // ORT build (`onnxruntime-web/webgpu` when GPU is available, else `onnxruntime-web/wasm`).
+      const tryWebGpu = req.backend === 'webgpu' && (await probeWebGpu());
+      const ort = await loadOrt(tryWebGpu ? 'webgpu' : 'wasm', req.appBaseUrl);
       const wasmOpts: OrtNamespace.InferenceSession.SessionOptions = {
         executionProviders: ['wasm'],
         logSeverityLevel: 3,
       };
 
-      // The lightweight encoder/aligner/flow graphs run fastest and cleanest on WASM SIMD.
-      textEncoderSess = await wasmOrt.InferenceSession.create(textEncFetched.buffer, wasmOpts);
-      alignerSess = await wasmOrt.InferenceSession.create(alignerFetched.buffer, wasmOpts);
-      flowModelSess = await wasmOrt.InferenceSession.create(flowFetched.buffer, wasmOpts);
+      // The lightweight encoder/aligner and int8 flow DiT run fastest and cleanest on WASM SIMD.
+      textEncoderSess = await ort.InferenceSession.create(textEncFetched.buffer, wasmOpts);
+      alignerSess = await ort.InferenceSession.create(alignerFetched.buffer, wasmOpts);
+      flowModelSess = await ort.InferenceSession.create(flowFetched.buffer, wasmOpts);
 
-      // Run the 48 kHz AudioVAE convolutional decoder on WebGPU when requested & available,
-      // keeping a fallback copy until the very first clip passes `analyzePcmHealth`.
+      // Run the 48 kHz FP32 AudioVAE convolutional decoder on WebGPU when available,
+      // keeping a backup copy until the first clip passes `analyzePcmHealth`.
       let actualBackend: ExecutionBackend = 'wasm';
-      const tryWebGpu = req.backend === 'webgpu' && (await probeWebGpu());
       if (tryWebGpu) {
         try {
           decoderBufferCopy = decFetched.buffer.slice(0);
-          const gpuOrt = await loadOrtWebGpu(req.appBaseUrl);
-          decoderSess = await gpuOrt.InferenceSession.create(decFetched.buffer, {
-            executionProviders: ['webgpu', 'wasm'],
+          decoderSess = await ort.InferenceSession.create(decFetched.buffer, {
+            executionProviders: ['webgpu'],
             logSeverityLevel: 3,
           });
           decoderOnWebGpu = true;
@@ -411,13 +411,13 @@ async function handleRequest(req: TtsWorkerRequest, enqueuedEpoch: number): Prom
         } catch {
           decoderOnWebGpu = false;
           decoderBufferCopy = null;
-          decoderSess = await wasmOrt.InferenceSession.create(decFetched.buffer, wasmOpts);
+          decoderSess = await ort.InferenceSession.create(decFetched.buffer, wasmOpts);
           actualBackend = 'wasm';
         }
       } else {
         decoderOnWebGpu = false;
         decoderBufferCopy = null;
-        decoderSess = await wasmOrt.InferenceSession.create(decFetched.buffer, wasmOpts);
+        decoderSess = await ort.InferenceSession.create(decFetched.buffer, wasmOpts);
         actualBackend = 'wasm';
       }
 
@@ -455,7 +455,7 @@ async function handleRequest(req: TtsWorkerRequest, enqueuedEpoch: number): Prom
     }
 
     try {
-      if (!textEncoderSess || !alignerSess || !flowModelSess || !decoderSess || !ortWasmMod) {
+      if (!textEncoderSess || !alignerSess || !flowModelSess || !decoderSess || !ortMod) {
         throw new Error('Rápido PT-BR session not initialized');
       }
 

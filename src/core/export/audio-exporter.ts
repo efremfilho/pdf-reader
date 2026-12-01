@@ -314,9 +314,16 @@ export async function exportReadingQueueAudio(
       }
     };
 
-    const slotCount = Math.min(activeEngines.length, batches.length);
+    const workerSlots: TtsEngine[] = [];
+    for (const w of activeEngines) {
+      const cap = Math.max(1, w.getConcurrency?.(voice) ?? 1);
+      for (let s = 0; s < cap; s++) {
+        workerSlots.push(w);
+      }
+    }
+    const slotCount = Math.min(workerSlots.length, batches.length);
     await Promise.all(
-      activeEngines.slice(0, slotCount).map((w) => runWorkerSlot(w)),
+      workerSlots.slice(0, slotCount).map((w) => runWorkerSlot(w)),
     );
 
     if (fatalSynthErr) {
