@@ -79,9 +79,11 @@ describe('visual-summarizer', () => {
       kind: 'figure',
       lang: 'pt',
       caption: 'Figura 1: Velocidade por motor.',
+      figureText: 'Supertonic 4.3x | Kokoro 2.8x | WASM 1.1x',
     });
     expect(ptPrompt).toContain('português do Brasil');
     expect(ptPrompt).toContain('Figura 1: Velocidade por motor.');
+    expect(ptPrompt).toContain('Supertonic 4.3x | Kokoro 2.8x');
   });
 
   it('cleans thinking tags, markdown, and excess sentences from model output', () => {

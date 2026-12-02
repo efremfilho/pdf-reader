@@ -66,6 +66,11 @@ export function buildVisualSummaryPrompt(input: VisualSummarizeInput): string {
         `${isPt ? 'Texto extraído das células da tabela (use exatamente estes valores)' : 'Extracted table cell text (use these exact values)'}:\n${tableData}`,
       );
     }
+  } else if (input.figureText?.trim()) {
+    const cleanFigText = input.figureText.replace(/\s+/g, ' ').trim().slice(0, 900);
+    parts.push(
+      `${isPt ? 'Rótulos e textos extraídos dentro da figura (use estes dados como apoio)' : 'Labels and text extracted inside the figure (use as reference)'}:\n${cleanFigText}`,
+    );
   }
 
   return parts.join('\n\n');

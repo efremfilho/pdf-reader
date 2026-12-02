@@ -72,6 +72,7 @@ export function orderVisualBlocksAhead(
 export interface BackgroundSummaryCallbacks {
   onSummarizerSelected?: (id: VisualSummarizerId) => void;
   onModelProgress?: (progress: ProgressPayload) => void;
+  onModelReady?: () => void;
   onBlockSummarized: (
     blockId: string,
     blockKey: string,
@@ -117,6 +118,9 @@ export async function runBackgroundVisualSummaries(
   if (summarizer.load) {
     try {
       await summarizer.load(callbacks.onModelProgress);
+      if (!signal?.aborted) {
+        callbacks.onModelReady?.();
+      }
     } catch (err) {
       if (signal?.aborted) return id;
       callbacks.onError?.(err instanceof Error ? err : new Error(String(err)));
@@ -143,6 +147,7 @@ export async function runBackgroundVisualSummaries(
           caption: next.caption,
           tableRows: next.tableRows,
           rawTableText: next.type === 'table' ? next.text : undefined,
+          figureText: next.type === 'figure' ? next.embeddedVisualText : undefined,
         },
         signal,
       );

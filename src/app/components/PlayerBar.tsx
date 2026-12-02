@@ -1,8 +1,6 @@
 import { useEffect, useState } from 'react';
-import { KOKORO_EN_VOICES, KOKORO_PT_VOICES } from '../../core/tts/kokoro-engine.ts';
-import { RAPIDO_PT_VOICES } from '../../core/tts/rapido-engine.ts';
-import { SUPERTONIC_VOICES } from '../../core/tts/supertonic-engine.ts';
 import type { SkipOptions, VisualReadMode } from '../../core/tts/types.ts';
+import type { VisualSummarizerId } from '../../core/visual/types.ts';
 import type { PlayerSnapshot } from '../audio-controller.ts';
 import type { AboutSectionId, UiMessages } from '../i18n.ts';
 import { InfoTooltip } from './InfoTooltip.tsx';
@@ -11,9 +9,9 @@ const SPEED_PRESETS = [0.8, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0] as const;
 
 interface PlayerBarProps {
   state: PlayerSnapshot;
-  voice: string;
-  speechLang: 'pt' | 'en';
   skipOptions: SkipOptions;
+  activeSummarizerId: VisualSummarizerId;
+  vlmOptIn: boolean;
   showBackToReading: boolean;
   suppressBusyStatus?: boolean;
   messages: UiMessages;
@@ -22,9 +20,8 @@ interface PlayerBarProps {
   onNext: () => void;
   onSeekIndex: (index: number) => void;
   onSpeedChange: (speed: number) => void;
-  onVoiceChange: (voice: string) => void;
-  onSpeechLangChange: (lang: 'pt' | 'en') => void;
   onSkipOptionsChange: (next: SkipOptions) => void;
+  onEnableVisualAi: () => void;
   onBackToReading: () => void;
   onOpenAbout: (section: AboutSectionId) => void;
 }
@@ -38,9 +35,9 @@ function formatClock(sec: number): string {
 
 export function PlayerBar({
   state,
-  voice,
-  speechLang,
   skipOptions,
+  activeSummarizerId,
+  vlmOptIn,
   showBackToReading,
   suppressBusyStatus = false,
   messages,
@@ -49,9 +46,8 @@ export function PlayerBar({
   onNext,
   onSeekIndex,
   onSpeedChange,
-  onVoiceChange,
-  onSpeechLangChange,
   onSkipOptionsChange,
+  onEnableVisualAi,
   onBackToReading,
   onOpenAbout,
 }: PlayerBarProps) {
@@ -148,11 +144,16 @@ export function PlayerBar({
         )}
 
         {openPopover === 'skip' && (
-          <div className="player-popover" data-testid="skip-popover" role="dialog" aria-label={messages.skipContentLabel}>
+          <div
+            className="player-popover"
+            data-testid="skip-popover"
+            role="dialog"
+            aria-label={messages.readingSettingsTitle}
+          >
             <div className="popover-header">
-              <span>{messages.skipContentLabel}</span>
+              <span>{messages.readingSettingsTitle}</span>
               <InfoTooltip
-                topic={messages.skipContentLabel}
+                topic={messages.readingSettingsTitle}
                 text={messages.tooltipSkip}
                 sectionId="about-playback"
                 messages={messages}
@@ -225,6 +226,24 @@ export function PlayerBar({
                   <option value="skip">{messages.visualsSkip}</option>
                 </select>
               </label>
+              {skipOptions.visualsMode === 'summary' &&
+                activeSummarizerId === 'caption-only' &&
+                !vlmOptIn && (
+                  <div className="popover-visual-hint" data-testid="popover-visual-hint">
+                    <span className="muted-small">{messages.visualSummaryNeedsModel}</span>
+                    <button
+                      type="button"
+                      className="btn-secondary compact-btn"
+                      data-testid="popover-enable-vlm"
+                      onClick={() => {
+                        onEnableVisualAi();
+                        setOpenPopover(null);
+                      }}
+                    >
+                      {messages.visualEnableAiInline}
+                    </button>
+                  </div>
+                )}
             </div>
           </div>
         )}
@@ -362,88 +381,25 @@ export function PlayerBar({
               {state.speed.toFixed(1)}×
             </button>
 
-            <select
-              className="compact-select"
-              aria-label={messages.speechLangLabel}
-              value={speechLang}
-              data-testid="speech-lang-select"
-              onChange={(e) => onSpeechLangChange(e.target.value as 'pt' | 'en')}
-            >
-              <option value="pt">PT</option>
-              <option value="en">EN</option>
-            </select>
-
-            <select
-              className="compact-select"
-              aria-label={messages.voiceLabel}
-              value={voice}
-              data-testid="voice-select"
-              onChange={(e) => onVoiceChange(e.target.value)}
-            >
-              {speechLang === 'pt' ? (
-                <>
-                  <optgroup label={messages.voiceGroupSupertonicPt}>
-                    {SUPERTONIC_VOICES.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                  <optgroup label={messages.voiceGroupKokoroPt}>
-                    {KOKORO_PT_VOICES.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                  <optgroup label={messages.voiceGroupRapidoPt}>
-                    {RAPIDO_PT_VOICES.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                </>
-              ) : (
-                <>
-                  <optgroup label={messages.voiceGroupSupertonic}>
-                    {SUPERTONIC_VOICES.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                  <optgroup label={messages.voiceGroupKokoro}>
-                    {KOKORO_EN_VOICES.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                </>
-              )}
-            </select>
-
-            <InfoTooltip
-              topic={messages.voiceLabel}
-              text={messages.tooltipVoice}
-              sectionId="about-voices"
-              messages={messages}
-              onOpenAbout={(sec) => {
-                setOpenPopover(null);
-                onOpenAbout(sec);
-              }}
-              testId="tooltip-player-voice"
-            />
-
             <button
               type="button"
-              className={`btn-secondary compact-btn ${openPopover === 'skip' ? 'btn-active' : ''}`}
+              className={`btn-secondary compact-btn player-settings-btn ${openPopover === 'skip' ? 'btn-active' : ''}`}
               aria-expanded={openPopover === 'skip'}
               data-testid="player-skip-btn"
               onClick={() => setOpenPopover((p) => (p === 'skip' ? null : 'skip'))}
             >
-              {messages.skipContentLabel}
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+                <circle cx="5.5" cy="4.5" r="1.4" fill="var(--surface)" stroke="currentColor" strokeWidth="1.4" />
+                <circle cx="10.5" cy="8" r="1.4" fill="var(--surface)" stroke="currentColor" strokeWidth="1.4" />
+                <circle cx="6.5" cy="11.5" r="1.4" fill="var(--surface)" stroke="currentColor" strokeWidth="1.4" />
+              </svg>
+              <span>{messages.skipContentLabel}</span>
             </button>
           </div>
         </div>

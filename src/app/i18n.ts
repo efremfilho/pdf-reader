@@ -112,7 +112,8 @@ const MESSAGES = {
     speedLabel: 'Speed',
     voiceLabel: 'Voice',
     speechLangLabel: 'Speech language',
-    skipContentLabel: 'Skip',
+    skipContentLabel: 'Settings',
+    readingSettingsTitle: 'Reading settings',
     skipFootnotes: 'Skip footnotes',
     skipCitations: 'Skip citations [1, 2]',
     skipUrls: 'Skip URLs',
@@ -131,9 +132,6 @@ const MESSAGES = {
         genSpeedX !== null ? `${speed.toFixed(1)}× · device ${genSpeedX.toFixed(1)}×` : `${speed.toFixed(1)}×`;
       return `Building smooth buffer: ${ready}s / ${target}s (${detail})…`;
     },
-    focusModeLabel: 'Focus mode',
-    focusModeTooltip:
-      'Dims surrounding paragraphs while listening so your eyes stay locked on the active sentence and spoken word.',
     sentenceCounter: (cur: number, total: number) => `${cur} / ${total}`,
     shortcutsHint: 'Space: play/pause · ←/→: sentence · [/]: speed',
     // Stage 4 visual summaries
@@ -142,9 +140,31 @@ const MESSAGES = {
     visualSummaryChrome: 'Using Chrome Prompt API (built-in, 0 MB)',
     visualSummaryVlm: 'Using local VLM (Qwen3.5-0.8B)',
     visualSummaryCaptionOnly: 'Caption only (no visual model active)',
+    visualSummaryNeedsModel:
+      'No visual AI model active for this language yet — enable the local VLM (~716 MB) to describe images and charts.',
+    visualEnableAiInline: 'Enable AI summaries for images & tables (~716 MB)',
+    visualSummaryPending: 'Generating AI visual summary…',
     enableVlmButton: 'Download local VLM for visual summaries (~716–788 MB)',
     disableVlmButton: 'Disable local VLM',
     loadingVlmStatus: 'Loading visual summary model (Qwen3.5-0.8B)…',
+    // Reset & local recovery
+    resetDocBtn: 'Reset',
+    resetDocAria: 'Reset current PDF',
+    resetConfirmTitle: 'Reset current PDF?',
+    resetConfirmBody: (name: string, page: number) =>
+      `Close "${name}" (page ${page}) and return to the start screen? A local backup stays saved in your browser so you can restore it in one click if you clicked by mistake.`,
+    resetConfirmAction: 'Reset PDF',
+    resetConfirmCancel: 'Cancel',
+    sessionRestoreTitle: 'Resume previous PDF',
+    sessionRestoreMeta: (page: number, totalPages: number, sentence: number, totalSentences: number) =>
+      `Page ${page} of ${totalPages} · sentence ${sentence} / ${totalSentences} (saved locally)`,
+    sessionRestoreAction: 'Restore',
+    sessionDiscardAction: 'Discard',
+    // Voice & language in drawer
+    drawerVoiceSection: 'Voice & Language',
+    speechLangAuto: (detected: 'pt' | 'en') => `Auto (${detected.toUpperCase()})`,
+    speechLangPt: 'Português (PT)',
+    speechLangEn: 'English (EN)',
     // Stage 5 polish & Kokoro EN + PT-BR
     readingProgressAria: 'Reading progress',
     voiceGroupRapidoPt: 'Rápido PT-BR (Beta · 48 kHz)',
@@ -363,7 +383,8 @@ const MESSAGES = {
     speedLabel: 'Velocidade',
     voiceLabel: 'Voz',
     speechLangLabel: 'Idioma da voz',
-    skipContentLabel: 'Pular',
+    skipContentLabel: 'Ajustes',
+    readingSettingsTitle: 'Ajustes de leitura',
     skipFootnotes: 'Pular notas de rodapé',
     skipCitations: 'Pular citações [1, 2]',
     skipUrls: 'Pular URLs',
@@ -382,9 +403,6 @@ const MESSAGES = {
         genSpeedX !== null ? `${speed.toFixed(1)}× · aparelho ${genSpeedX.toFixed(1)}×` : `${speed.toFixed(1)}×`;
       return `Montando margem de áudio: ${ready}s / ${target}s (${detail})…`;
     },
-    focusModeLabel: 'Modo foco',
-    focusModeTooltip:
-      'Suaviza os parágrafos ao redor durante a leitura para manter seus olhos concentrados na frase e palavra faladas.',
     sentenceCounter: (cur: number, total: number) => `${cur} / ${total}`,
     shortcutsHint: 'Espaço: tocar/pausar · ←/→: frase · [/]: velocidade',
     // Stage 4 visual summaries
@@ -393,9 +411,31 @@ const MESSAGES = {
     visualSummaryChrome: 'Usando Prompt API do Chrome (embutida, 0 MB)',
     visualSummaryVlm: 'Usando VLM local (Qwen3.5-0.8B)',
     visualSummaryCaptionOnly: 'Só legenda (nenhum modelo visual ativo)',
+    visualSummaryNeedsModel:
+      'Nenhum modelo visual ativo para este idioma ainda — ative o VLM local (~716 MB) para descrever imagens e gráficos.',
+    visualEnableAiInline: 'Ativar resumo por IA para imagens e tabelas (~716 MB)',
+    visualSummaryPending: 'Gerando resumo visual por IA…',
     enableVlmButton: 'Baixar VLM local para resumir gráficos/tabelas (~716–788 MB)',
     disableVlmButton: 'Desativar VLM local',
     loadingVlmStatus: 'Carregando modelo visual (Qwen3.5-0.8B)…',
+    // Reset & local recovery
+    resetDocBtn: 'Reiniciar',
+    resetDocAria: 'Reiniciar PDF atual',
+    resetConfirmTitle: 'Reiniciar PDF atual?',
+    resetConfirmBody: (name: string, page: number) =>
+      `Fechar "${name}" (página ${page}) e voltar para a tela inicial? Uma cópia local fica salva no navegador para restaurar em 1 clique caso tenha clicado por engano.`,
+    resetConfirmAction: 'Reiniciar PDF',
+    resetConfirmCancel: 'Cancelar',
+    sessionRestoreTitle: 'Continuar PDF anterior',
+    sessionRestoreMeta: (page: number, totalPages: number, sentence: number, totalSentences: number) =>
+      `Página ${page} de ${totalPages} · frase ${sentence} / ${totalSentences} (salvo localmente)`,
+    sessionRestoreAction: 'Restaurar',
+    sessionDiscardAction: 'Descartar',
+    // Voice & language in drawer
+    drawerVoiceSection: 'Voz e idioma',
+    speechLangAuto: (detected: 'pt' | 'en') => `Automático (${detected.toUpperCase()})`,
+    speechLangPt: 'Português (PT)',
+    speechLangEn: 'English (EN)',
     // Stage 5 polish & Kokoro EN + PT-BR
     readingProgressAria: 'Progresso da leitura',
     voiceGroupRapidoPt: 'Rápido PT-BR (Beta · 48 kHz)',

@@ -19,6 +19,8 @@ export interface VisualSummarizeInput {
   tableRows?: string[][];
   /** Raw extracted text inside the table bounding box when grid reconstruction was irregular. */
   rawTableText?: string;
+  /** Embedded PDF vector labels extracted inside a figure/chart bounding box. */
+  figureText?: string;
 }
 
 export interface VisualSummarizeResult {

@@ -51,9 +51,18 @@ import {
   SidebarDrawer,
   type AudioExportScope,
   type ExportScopeSummary,
+  type SpeechLangPreference,
 } from './components/SidebarDrawer.tsx';
 import { UnifiedLoader } from './components/UnifiedLoader.tsx';
 import { detectUiLang, getMessages, type AboutSectionId, type UiLang } from './i18n.ts';
+import {
+  clearSessionSnapshot,
+  extractSessionMeta,
+  loadSessionSnapshot,
+  saveSessionSnapshot,
+  updateSessionProgress,
+  type SavedSessionMeta,
+} from './session-recovery.ts';
 import { ScreenWakeLockGuard } from './wake-lock.ts';
 import {
   createAudioExportWorkerClient,
@@ -76,7 +85,6 @@ interface StoredPrefs {
   speed?: number;
   voice?: string;
   fontSizePx?: number;
-  focusMode?: boolean;
   theme?: 'light' | 'dark';
   skipOptions?: SkipOptions;
 }
@@ -147,16 +155,18 @@ export function App() {
       (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
   );
   const [fontSizePx, setFontSizePx] = useState<number>(initialPrefs.fontSizePx ?? 17);
-  const [focusMode, setFocusMode] = useState<boolean>(initialPrefs.focusMode ?? false);
   const [speed, setSpeed] = useState<number>(initialPrefs.speed ?? 1.0);
   const [voice, setVoice] = useState<string>(initialPrefs.voice ?? 'F1');
   const [skipOptions, setSkipOptions] = useState<SkipOptions>(
     initialPrefs.skipOptions ?? DEFAULT_SKIP_OPTIONS,
   );
-  const [speechLang, setSpeechLang] = useState<'pt' | 'en'>('en');
-  const speechLangManualRef = useRef(false);
+  const [speechLangMode, setSpeechLangMode] = useState<SpeechLangPreference>('auto');
   const voiceManualRef = useRef(false);
   const prewarmedSourceIdRef = useRef<string | null>(null);
+  const pendingRestoreIndexRef = useRef<number | null>(null);
+
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [savedSession, setSavedSession] = useState<SavedSessionMeta | null>(null);
 
   const [analyzerMode, setAnalyzerMode] = useState<LayoutAnalyzerMode>('heron');
   const [backend, setBackend] = useState<ExecutionBackend>('wasm');
@@ -223,13 +233,18 @@ export function App() {
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const wakeLockRef = useRef<ScreenWakeLockGuard | null>(null);
   const heronDownloadTrackerRef = useRef<DownloadSpeedTracker>(new DownloadSpeedTracker());
+  const vlmDownloadTrackerRef = useRef<DownloadSpeedTracker>(new DownloadSpeedTracker());
 
   docRef.current = doc;
   activeSourceIdRef.current = source?.id ?? null;
 
+  const detectedDocLang: 'pt' | 'en' = doc?.language ?? (uiLang === 'pt-BR' ? 'pt' : 'en');
+  const speechLang: 'pt' | 'en' =
+    speechLangMode === 'auto' ? (doc?.language ?? 'en') : speechLangMode;
+
   const t = getMessages(uiLang);
 
-  // Persist ONLY small UI/playback preferences (zero document data ever).
+  // Persist ONLY small UI/playback preferences (zero document data in localStorage).
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     document.documentElement.lang = uiLang;
@@ -238,11 +253,27 @@ export function App() {
       speed,
       voice,
       fontSizePx,
-      focusMode,
       theme,
       skipOptions,
     });
-  }, [focusMode, fontSizePx, skipOptions, speed, theme, uiLang, voice]);
+  }, [fontSizePx, skipOptions, speed, theme, uiLang, voice]);
+
+  // Check for a local IndexedDB session recovery snapshot on mount (protects against reloads/misclicks).
+  useEffect(() => {
+    void loadSessionSnapshot().then((snap) => {
+      setSavedSession(snap ? extractSessionMeta(snap) : null);
+    });
+  }, []);
+
+  // Close Reset confirmation dialog on Escape.
+  useEffect(() => {
+    if (!resetConfirmOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setResetConfirmOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [resetConfirmOpen]);
 
   // Automatically keep the screen awake during offline audio exports & active playback.
   const isExportingAudio = Boolean(exportProgress);
@@ -477,6 +508,8 @@ export function App() {
       captionSummarizerRef.current,
     ];
 
+    vlmDownloadTrackerRef.current.reset();
+
     void runBackgroundVisualSummaries(
       () => docRef.current,
       candidates,
@@ -491,13 +524,27 @@ export function App() {
         onModelProgress: (p) => {
           if (controller.signal.aborted) return;
           if (p.loadedBytes && p.totalBytes) {
-            setVlmDownloadPercent(Math.min(100, Math.round((p.loadedBytes / p.totalBytes) * 100)));
+            const snap = vlmDownloadTrackerRef.current.update(p.loadedBytes, p.totalBytes);
+            setVlmDownloadPercent(snap.percent);
+            const parts = [`${snap.percent}%`];
+            if (snap.mbPerSec !== null && snap.mbPerSec > 0) {
+              parts.push(`${snap.mbPerSec.toFixed(1)} MB/s`);
+              if (snap.etaSec !== null && snap.etaSec > 0) {
+                parts.push(`~${formatDurationHuman(snap.etaSec)}`);
+              }
+            }
             setVlmProgressText(
-              `Qwen3.5-0.8B: ${formatMb(p.loadedBytes)} / ${formatMb(p.totalBytes)}`,
+              `Qwen3.5-0.8B: ${formatMb(p.loadedBytes)} / ${formatMb(p.totalBytes)} (${parts.join(' · ')})`,
             );
           } else if (p.detail) {
             setVlmProgressText(`Qwen3.5-0.8B: ${p.stage} ${p.detail}`);
           }
+        },
+        onModelReady: () => {
+          if (controller.signal.aborted) return;
+          setVlmProgressText(null);
+          setVlmDownloadPercent(null);
+          void refreshCacheInfo();
         },
         onBlockSummarized: (blockId, blockKey, summary) => {
           if (controller.signal.aborted) return;
@@ -519,7 +566,12 @@ export function App() {
           if (controller.signal.aborted) return;
           setVlmProgressText(null);
           setVlmDownloadPercent(null);
+          setActiveSummarizerId('caption-only');
           console.warn('Visual summarization error:', err);
+          if (vlmOptIn) {
+            setVlmOptIn(false);
+            setFallbackWarning(`VLM: ${err.message}`);
+          }
         },
       },
       controller.signal,
@@ -560,14 +612,6 @@ export function App() {
     return nextPlayer;
   }, [autoScroll, backend, refreshCacheInfo, speed]);
 
-  // Synchronize language automatically from detected PDF language.
-  useEffect(() => {
-    if (!doc || doc.isScanned) return;
-    if (!speechLangManualRef.current && doc.language !== speechLang) {
-      setSpeechLang(doc.language);
-    }
-  }, [doc, speechLang]);
-
   // Match voice dialect automatically: Supertonic 3 (`F1`..`M5`) handles both PT-BR
   // and EN with consistent speaker timbre and fast multi-worker throughput.
   useEffect(() => {
@@ -598,8 +642,6 @@ export function App() {
     if (!source || !doc || !docScanComplete || doc.isScanned || readingQueue.length === 0) return;
     if (voicePrepState !== 'pending') return;
     if (prewarmedSourceIdRef.current === source.id) return;
-    // Wait for language/voice auto-selection to align so we warm the exact target engine.
-    if (!speechLangManualRef.current && doc.language !== speechLang) return;
     if (speechLang === 'pt' && isKokoroEnVoice(voice)) return;
     if (speechLang === 'en' && (isRapidoVoice(voice) || isKokoroPtVoice(voice))) return;
 
@@ -824,6 +866,36 @@ export function App() {
     view,
   ]);
 
+  // Restore saved reading position automatically once a recovered PDF finishes opening.
+  useEffect(() => {
+    if (!isDocumentReady || !doc || doc.isScanned || readingQueue.length === 0) return;
+    const pendingIdx = pendingRestoreIndexRef.current;
+    if (pendingIdx === null) return;
+    pendingRestoreIndexRef.current = null;
+    const p = ensurePlayer();
+    p.setQueue(readingQueue, speechLang, voice);
+    p.setSpeed(speed);
+    p.restoreIndex(pendingIdx);
+  }, [doc, ensurePlayer, isDocumentReady, readingQueue, speechLang, speed, voice]);
+
+  // Periodically persist current reading position onto the local IndexedDB session snapshot
+  // so accidental refreshes or Reset clicks never lose your place.
+  useEffect(() => {
+    if (!isDocumentReady || !doc || !source || doc.isScanned) return;
+    const timer = window.setTimeout(() => {
+      const size = source.byteLength ?? 0;
+      void updateSessionProgress({
+        name: source.name,
+        size,
+        sentenceIndex: playerState.currentIndex,
+        totalSentences: readingQueue.length,
+        pageNumber: currentPageNumber,
+        totalPages: doc.pageCount,
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [currentPageNumber, doc, isDocumentReady, playerState.currentIndex, readingQueue.length, source]);
+
   const openDocument = useCallback(
     async (
       nextSource: DocumentSource,
@@ -839,9 +911,10 @@ export function App() {
       playerRef.current?.clearDocumentAudio();
       summaryCacheRef.current.clear();
       summaryAttemptedRef.current.clear();
-      speechLangManualRef.current = false;
+      setSpeechLangMode('auto');
       voiceManualRef.current = false;
       prewarmedSourceIdRef.current = null;
+      setResetConfirmOpen(false);
 
       const controller = new AbortController();
       abortRef.current = controller;
@@ -869,6 +942,11 @@ export function App() {
       pdfClientRef.current = pdfClient;
 
       try {
+        // Read bytes once so both PDF extraction and local misclick-recovery snapshot share them.
+        const rawBytes = await nextSource.readBytes();
+        if (controller.signal.aborted) return;
+        const workingSource = new BufferDocumentSource(nextSource.name, rawBytes, nextSource.id);
+
         let analyzer: LayoutAnalyzer = new HeuristicLayout();
 
         if (requestedAnalyzer === 'heron') {
@@ -928,8 +1006,8 @@ export function App() {
 
         if (controller.signal.aborted) return;
 
-        await runIncrementalDocumentPipeline(
-          nextSource,
+        const finalDoc = await runIncrementalDocumentPipeline(
+          workingSource,
           pdfClient,
           analyzer,
           {
@@ -971,6 +1049,26 @@ export function App() {
           // page & next-10-pages slices remain one click away in the side drawer.
           setExportScope('all');
           setDocScanComplete(true);
+          // Save local recovery backup in IndexedDB so accidental Reset or browser refresh
+          // can restore this exact PDF and reading position in one click.
+          if (!finalDoc.isScanned) {
+            const pdfCopy = rawBytes.slice().buffer;
+            const totalSentences = buildReadingQueue(finalDoc, skipOptions).length;
+            const snap = {
+              name: nextSource.name,
+              size: rawBytes.byteLength,
+              pdfBytes: pdfCopy,
+              sentenceIndex: pendingRestoreIndexRef.current ?? 0,
+              totalSentences,
+              pageNumber: 1,
+              totalPages: finalDoc.pageCount,
+              analyzerMode: requestedAnalyzer,
+              savedAt: Date.now(),
+            };
+            void saveSessionSnapshot(snap).then((ok) => {
+              if (ok) setSavedSession(extractSessionMeta(snap));
+            });
+          }
         }
       } catch (err) {
         if ((err as Error)?.name !== 'AbortError' && !controller.signal.aborted) {
@@ -991,7 +1089,9 @@ export function App() {
       analyzerMode,
       backend,
       cacheBytes,
+      clearReadyExportDownload,
       refreshCacheInfo,
+      skipOptions,
       speed,
       t.heronFallbackNotice,
       t.loadingHeronStatus,
@@ -1000,46 +1100,107 @@ export function App() {
     ],
   );
 
-  const handleCloseDocument = useCallback(() => {
-    const hadInFlightExtraction = Boolean(abortRef.current && !abortRef.current.signal.aborted);
-    abortRef.current?.abort();
-    abortRef.current = null;
-    exportAbortRef.current?.abort();
-    exportAbortRef.current = null;
-    summaryAbortRef.current?.abort();
-    summaryAbortRef.current = null;
-    if (hadInFlightExtraction) {
-      terminatePdfWorker();
-    } else {
-      void pdfClientRef.current?.close();
+  const handleCloseDocument = useCallback(
+    (keepLocalBackup = false) => {
+      const hadInFlightExtraction = Boolean(abortRef.current && !abortRef.current.signal.aborted);
+      abortRef.current?.abort();
+      abortRef.current = null;
+      exportAbortRef.current?.abort();
+      exportAbortRef.current = null;
+      summaryAbortRef.current?.abort();
+      summaryAbortRef.current = null;
+      if (hadInFlightExtraction) {
+        terminatePdfWorker();
+      } else {
+        void pdfClientRef.current?.close();
+      }
+      playerRef.current?.clearDocumentAudio();
+      summaryCacheRef.current.clear();
+      summaryAttemptedRef.current.clear();
+      setSpeechLangMode('auto');
+      voiceManualRef.current = false;
+      prewarmedSourceIdRef.current = null;
+      pendingRestoreIndexRef.current = null;
+      setResetConfirmOpen(false);
+
+      if (keepLocalBackup) {
+        void loadSessionSnapshot().then((snap) => {
+          setSavedSession(snap ? extractSessionMeta(snap) : null);
+        });
+      } else {
+        void clearSessionSnapshot();
+        setSavedSession(null);
+      }
+
+      setSource(null);
+      setDoc(null);
+      setDocScanComplete(false);
+      setScanPagesProgress(null);
+      setVoicePrepState('idle');
+      setStatusMessage('');
+      setDownloadPercent(null);
+      setFallbackWarning(null);
+      setErrorMessage(null);
+      setExportProgress(null);
+      setExportNotice(null);
+      clearReadyExportDownload();
+      setVlmProgressText(null);
+      setVlmDownloadPercent(null);
+      setDrawerOpen(false);
+      setView('reader');
+      setPreviousView('reader');
+      setCopied(false);
+      setAutoScroll(true);
+      setPlayerState({ ...INITIAL_PLAYER_STATE, speed });
+    },
+    [clearReadyExportDownload, speed, terminatePdfWorker],
+  );
+
+  const handleConfirmReset = useCallback(() => {
+    // Save latest reading position synchronously before closing while keeping recovery snapshot!
+    if (source && doc && !doc.isScanned) {
+      void updateSessionProgress({
+        name: source.name,
+        size: source.byteLength ?? 0,
+        sentenceIndex: playerState.currentIndex,
+        totalSentences: readingQueue.length,
+        pageNumber: currentPageNumber,
+        totalPages: doc.pageCount,
+      }).finally(() => {
+        handleCloseDocument(true);
+      });
+      return;
     }
-    playerRef.current?.clearDocumentAudio();
-    summaryCacheRef.current.clear();
+    handleCloseDocument(true);
+  }, [currentPageNumber, doc, handleCloseDocument, playerState.currentIndex, readingQueue.length, source]);
+
+  const handleRestoreSession = useCallback(async () => {
+    const snap = await loadSessionSnapshot();
+    if (!snap) {
+      setSavedSession(null);
+      return;
+    }
+    pendingRestoreIndexRef.current = snap.sentenceIndex;
+    setAnalyzerMode(snap.analyzerMode);
+    await openDocument(
+      new BufferDocumentSource(snap.name, new Uint8Array(snap.pdfBytes)),
+      snap.analyzerMode,
+      backend,
+    );
+  }, [backend, openDocument]);
+
+  const handleDiscardSession = useCallback(async () => {
+    await clearSessionSnapshot();
+    setSavedSession(null);
+  }, []);
+
+  const handleEnableVisualAi = useCallback(() => {
     summaryAttemptedRef.current.clear();
-    speechLangManualRef.current = false;
-    voiceManualRef.current = false;
-    prewarmedSourceIdRef.current = null;
-    setSource(null);
-    setDoc(null);
-    setDocScanComplete(false);
-    setScanPagesProgress(null);
-    setVoicePrepState('idle');
-    setStatusMessage('');
-    setDownloadPercent(null);
-    setFallbackWarning(null);
-    setErrorMessage(null);
-    setExportProgress(null);
-    setExportNotice(null);
-    clearReadyExportDownload();
-    setVlmProgressText(null);
-    setVlmDownloadPercent(null);
-    setDrawerOpen(false);
-    setView('reader');
-    setPreviousView('reader');
-    setCopied(false);
-    setAutoScroll(true);
-    setPlayerState({ ...INITIAL_PLAYER_STATE, speed });
-  }, [speed, terminatePdfWorker]);
+    setSkipOptions((prev) =>
+      prev.visualsMode === 'summary' ? prev : { ...prev, visualsMode: 'summary' },
+    );
+    setVlmOptIn(true);
+  }, []);
 
   const handleLoadFixture = useCallback(
     async (url: string, name: string) => {
@@ -1417,23 +1578,25 @@ export function App() {
             </button>
           ) : isDocumentReady && doc ? (
             <>
-              {!doc.isScanned && view === 'reader' && (
-                <button
-                  type="button"
-                  className={`btn-secondary focus-toggle-btn ${focusMode ? 'btn-active' : ''}`}
-                  aria-pressed={focusMode}
-                  aria-label={t.focusModeLabel}
-                  title={t.focusModeTooltip}
-                  data-testid="topbar-focus-toggle"
-                  onClick={() => setFocusMode((f) => !f)}
-                >
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.5" />
-                    <circle cx="8" cy="8" r="2.2" fill="currentColor" />
-                  </svg>
-                  <span className="focus-toggle-label">{t.focusModeLabel}</span>
-                </button>
-              )}
+              <button
+                type="button"
+                className="btn-secondary reset-topbar-btn"
+                aria-label={t.resetDocAria}
+                title={t.resetDocAria}
+                data-testid="topbar-reset-btn"
+                onClick={() => setResetConfirmOpen(true)}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M3.2 8a4.8 4.8 0 1 0 1.4-3.4L3 6.2M3 2.8v3.4h3.4"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                <span className="reset-topbar-label">{t.resetDocBtn}</span>
+              </button>
               <span
                 className={`status-chip ${!docScanComplete && doc.processedPages < doc.pageCount ? 'status-chip-streaming' : ''}`}
                 data-testid="doc-status"
@@ -1543,7 +1706,10 @@ export function App() {
         analyzerMode={analyzerMode}
         backend={backend}
         fontSizePx={fontSizePx}
-        focusMode={focusMode}
+        voice={voice}
+        speechLang={speechLang}
+        speechLangMode={speechLangMode}
+        detectedDocLang={detectedDocLang}
         theme={theme}
         uiLang={uiLang}
         activeSummarizerId={activeSummarizerId}
@@ -1559,11 +1725,15 @@ export function App() {
         onDownloadMarkdown={handleDownloadMarkdown}
         onExportScopeChange={setExportScope}
         onDownloadAudio={() => void handleDownloadAudio()}
-        onCloseDocument={handleCloseDocument}
+        onCloseDocument={() => handleCloseDocument(false)}
         onAnalyzerChange={handleAnalyzerChange}
         onBackendChange={handleBackendChange}
         onFontSizeChange={setFontSizePx}
-        onFocusModeChange={setFocusMode}
+        onVoiceChange={(nextVoice) => {
+          voiceManualRef.current = true;
+          setVoice(nextVoice);
+        }}
+        onSpeechLangModeChange={setSpeechLangMode}
         onThemeChange={setTheme}
         onUiLangChange={setUiLang}
         onToggleVlmOptIn={() => {
@@ -1637,6 +1807,43 @@ export function App() {
             />
           ) : !source ? (
             <div className="empty-screen" data-testid="empty-screen">
+              {savedSession && (
+                <section className="card recovery-card" data-testid="session-recovery-card">
+                  <div className="recovery-info">
+                    <span className="recovery-title">{t.sessionRestoreTitle}</span>
+                    <strong className="recovery-name" title={savedSession.name}>
+                      {savedSession.name}
+                    </strong>
+                    <span className="muted-small">
+                      {t.sessionRestoreMeta(
+                        savedSession.pageNumber,
+                        savedSession.totalPages,
+                        savedSession.sentenceIndex + 1,
+                        Math.max(1, savedSession.totalSentences),
+                      )}
+                    </span>
+                  </div>
+                  <div className="recovery-actions">
+                    <button
+                      type="button"
+                      className="btn-primary compact-btn"
+                      data-testid="session-restore-btn"
+                      onClick={() => void handleRestoreSession()}
+                    >
+                      {t.sessionRestoreAction}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost compact-btn"
+                      data-testid="session-discard-btn"
+                      onClick={() => void handleDiscardSession()}
+                    >
+                      {t.sessionDiscardAction}
+                    </button>
+                  </div>
+                </section>
+              )}
+
               <div
                 className={`dropzone card ${dragActive ? 'dropzone-active' : ''}`}
                 onDragOver={(e) => {
@@ -1800,21 +2007,19 @@ export function App() {
               audioBufferDetail={audioBufferDetailText}
               overallPercent={unifiedOverallPercent}
               messages={t}
-              onCancel={handleCloseDocument}
+              onCancel={() => handleCloseDocument(false)}
             />
           ) : doc ? (
             view === 'reader' ? (
               <ReaderView
                 doc={doc}
                 fontSizePx={fontSizePx}
-                focusMode={focusMode}
-                hasActiveReading={
-                  playerState.status === 'playing' ||
-                  playerState.status === 'buffering' ||
-                  (playerState.status === 'paused' && Boolean(playerState.activeSentenceId))
-                }
+                visualsMode={skipOptions.visualsMode}
+                activeSummarizerId={activeSummarizerId}
+                vlmOptIn={vlmOptIn}
                 messages={t}
                 onSelectSentence={handleSelectSentence}
+                onEnableVisualAi={handleEnableVisualAi}
               />
             ) : (
               <LayoutView pages={doc.pagesDebug} totalPageCount={doc.pageCount} messages={t} />
@@ -1823,12 +2028,50 @@ export function App() {
         </div>
       </main>
 
+      {resetConfirmOpen && source && (
+        <div
+          className="modal-backdrop"
+          data-testid="reset-confirm-backdrop"
+          onClick={() => setResetConfirmOpen(false)}
+        >
+          <div
+            className="confirm-modal"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="reset-confirm-title"
+            data-testid="reset-confirm-dialog"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 id="reset-confirm-title">{t.resetConfirmTitle}</h2>
+            <p>{t.resetConfirmBody(source.name, currentPageNumber)}</p>
+            <div className="confirm-modal-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                data-testid="reset-confirm-cancel"
+                onClick={() => setResetConfirmOpen(false)}
+              >
+                {t.resetConfirmCancel}
+              </button>
+              <button
+                type="button"
+                className="btn-danger"
+                data-testid="reset-confirm-ok"
+                onClick={handleConfirmReset}
+              >
+                {t.resetConfirmAction}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showPlayer && (
         <PlayerBar
           state={playerState}
-          voice={voice}
-          speechLang={speechLang}
           skipOptions={skipOptions}
+          activeSummarizerId={activeSummarizerId}
+          vlmOptIn={vlmOptIn}
           showBackToReading={
             view === 'reader' &&
             !autoScroll &&
@@ -1843,15 +2086,8 @@ export function App() {
           onNext={handleNextSentence}
           onSeekIndex={handleSeekIndex}
           onSpeedChange={handleSpeedChange}
-          onVoiceChange={(nextVoice) => {
-            voiceManualRef.current = true;
-            setVoice(nextVoice);
-          }}
-          onSpeechLangChange={(nextLang) => {
-            speechLangManualRef.current = true;
-            setSpeechLang(nextLang);
-          }}
           onSkipOptionsChange={setSkipOptions}
+          onEnableVisualAi={handleEnableVisualAi}
           onBackToReading={() => {
             setAutoScroll(true);
             playerRef.current?.scrollToCurrentSentence();

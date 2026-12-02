@@ -79,23 +79,36 @@ self.onmessage = async (event: MessageEvent<VlmWorkerRequest>) => {
       const actualBackend: ExecutionBackend =
         req.backend === 'webgpu' && gpuCaps.available ? 'webgpu' : 'wasm';
 
+      // Official Qwen3.5-0.8B-ONNX-OPT dtype guidance + ORT WASM kernel compatibility:
+      // - `vision_encoder_q4`/`q4f16`/`quantized` contain `/model/pos_embed/emb_00_Quant`
+      //   (`GatherBlockQuantized`) which fails on ORT; `vision_encoder: 'fp16'` has none.
+      // - `embed_tokens_q4`/`q4f16` also contain `GatherBlockQuantized(1)` which only has a
+      //   WebGPU kernel in ORT Web; on WASM CPU we must use `embed_tokens: 'fp16'`.
       const dtypeConfig =
-        actualBackend === 'webgpu' && gpuCaps.hasFp16
-          ? ({
-              embed_tokens: 'q4f16',
-              vision_encoder: 'fp16',
-              decoder_model_merged: 'q4f16',
-            } as const)
+        actualBackend === 'webgpu'
+          ? gpuCaps.hasFp16
+            ? ({
+                embed_tokens: 'q4f16',
+                vision_encoder: 'fp16',
+                decoder_model_merged: 'q4f16',
+              } as const)
+            : ({
+                embed_tokens: 'q4',
+                vision_encoder: 'fp16',
+                decoder_model_merged: 'q4',
+              } as const)
           : ({
-              embed_tokens: 'q4',
-              vision_encoder: 'q4',
+              embed_tokens: 'fp16',
+              vision_encoder: 'fp16',
               decoder_model_merged: 'q4',
             } as const);
 
       const dtypeDescription =
-        actualBackend === 'webgpu' && gpuCaps.hasFp16
-          ? 'embed:q4f16, vision:fp16, decoder:q4f16'
-          : 'embed:q4, vision:q4, decoder:q4';
+        actualBackend === 'webgpu'
+          ? gpuCaps.hasFp16
+            ? 'embed:q4f16, vision:fp16, decoder:q4f16'
+            : 'embed:q4, vision:fp16, decoder:q4'
+          : 'embed:fp16, vision:fp16, decoder:q4';
 
       if (processor && model && loadedBackend === actualBackend) {
         post({
@@ -147,12 +160,33 @@ self.onmessage = async (event: MessageEvent<VlmWorkerRequest>) => {
       };
 
       processor = await AutoProcessor.from_pretrained(VLM_MODEL.repoId, { progress_callback });
-      model = await AutoModelForImageTextToText.from_pretrained(VLM_MODEL.repoId, {
-        device: actualBackend,
-        dtype: dtypeConfig as unknown as 'q4',
-        progress_callback,
-      });
-      loadedBackend = actualBackend;
+      let finalBackend: ExecutionBackend = actualBackend;
+      let finalDtypeDescription = dtypeDescription;
+      try {
+        model = await AutoModelForImageTextToText.from_pretrained(VLM_MODEL.repoId, {
+          device: actualBackend,
+          dtype: dtypeConfig as unknown as 'q4',
+          progress_callback,
+        });
+      } catch (gpuErr) {
+        if (actualBackend === 'webgpu') {
+          // Graceful GPU -> WASM fallback if WebGPU shader compilation fails on iGPU.
+          finalBackend = 'wasm';
+          finalDtypeDescription = 'embed:fp16, vision:fp16, decoder:q4';
+          model = await AutoModelForImageTextToText.from_pretrained(VLM_MODEL.repoId, {
+            device: 'wasm',
+            dtype: {
+              embed_tokens: 'fp16',
+              vision_encoder: 'fp16',
+              decoder_model_merged: 'q4',
+            } as unknown as 'q4',
+            progress_callback,
+          });
+        } else {
+          throw gpuErr;
+        }
+      }
+      loadedBackend = finalBackend;
 
       const downloadBytes =
         Array.from(fileTotals.values()).reduce((a, b) => a + b, 0) ||
@@ -162,8 +196,8 @@ self.onmessage = async (event: MessageEvent<VlmWorkerRequest>) => {
         id: req.id,
         type: 'vlm:ready',
         requestedBackend: req.backend,
-        actualBackend,
-        dtypeDescription,
+        actualBackend: finalBackend,
+        dtypeDescription: finalDtypeDescription,
         downloadBytes,
         loadMs: performance.now() - t0,
       });
@@ -188,13 +222,21 @@ self.onmessage = async (event: MessageEvent<VlmWorkerRequest>) => {
       if (req.imagePng && req.imagePng.byteLength > 0) {
         const blob = new Blob([req.imagePng], { type: 'image/png' });
         const img = await RawImage.fromBlob(blob);
-        // Bound max edge to 448px to keep vision encoding fast and memory-light.
+        // Bound max edge to 384px and min edge to >= 64px (Qwen3.5 patch_size=16 * merge_size=2 = 32)
+        // to keep vision encoding fast, memory-light, and safe on tiny cropped figures.
         const maxSide = Math.max(img.width, img.height);
-        if (maxSide > 448) {
-          const scale = 448 / maxSide;
+        const minSide = Math.min(img.width, img.height);
+        if (maxSide > 384) {
+          const scale = 384 / maxSide;
           rawImage = await img.resize(
-            Math.max(28, Math.round(img.width * scale)),
-            Math.max(28, Math.round(img.height * scale)),
+            Math.max(64, Math.round(img.width * scale)),
+            Math.max(64, Math.round(img.height * scale)),
+          );
+        } else if (minSide < 64 && minSide > 0) {
+          const scale = Math.min(384 / Math.max(1, maxSide), 64 / minSide);
+          rawImage = await img.resize(
+            Math.max(64, Math.round(img.width * scale)),
+            Math.max(64, Math.round(img.height * scale)),
           );
         } else {
           rawImage = img;
@@ -218,32 +260,57 @@ self.onmessage = async (event: MessageEvent<VlmWorkerRequest>) => {
         batch_decode(ids: unknown, opts: Record<string, unknown>): string[];
       };
 
+      // Explicitly disable thinking mode on Qwen3.5 so all generated tokens go straight
+      // into the concise 1–2 sentence spoken summary instead of <think>...</think> blocks.
       const chatText = procAny.apply_chat_template(conversation, {
         add_generation_prompt: true,
+        enable_thinking: false,
       });
       const inputs = rawImage ? await procAny(chatText, rawImage) : await procAny(chatText);
 
-      const modelAny = model as unknown as {
-        generate(opts: Record<string, unknown>): Promise<{
-          slice(a: null, b: [number, null]): unknown;
-        }>;
+      const runGenerate = async () => {
+        const modelAny = model as unknown as {
+          generate(opts: Record<string, unknown>): Promise<{
+            slice(a: null, b: [number, null]): unknown;
+          }>;
+        };
+        const outputIds = await modelAny.generate({
+          ...inputs,
+          max_new_tokens: 90,
+          do_sample: false,
+        });
+        const promptLen = inputs.input_ids.dims[inputs.input_ids.dims.length - 1] ?? 0;
+        const decoded = procAny.batch_decode(outputIds.slice(null, [promptLen, null]), {
+          skip_special_tokens: true,
+        });
+        return decoded[0] ?? '';
       };
 
-      const outputIds = await modelAny.generate({
-        ...inputs,
-        max_new_tokens: 110,
-        do_sample: false,
-      });
-
-      const promptLen = inputs.input_ids.dims[inputs.input_ids.dims.length - 1] ?? 0;
-      const decoded = procAny.batch_decode(outputIds.slice(null, [promptLen, null]), {
-        skip_special_tokens: true,
-      });
+      let summaryText = '';
+      try {
+        summaryText = await runGenerate();
+      } catch (genErr) {
+        if (loadedBackend === 'webgpu') {
+          // If WebGPU execution fails at generation time, transparently rebuild on WASM.
+          model = await AutoModelForImageTextToText.from_pretrained(VLM_MODEL.repoId, {
+            device: 'wasm',
+            dtype: {
+              embed_tokens: 'fp16',
+              vision_encoder: 'fp16',
+              decoder_model_merged: 'q4',
+            } as unknown as 'q4',
+          });
+          loadedBackend = 'wasm';
+          summaryText = await runGenerate();
+        } else {
+          throw genErr;
+        }
+      }
 
       post({
         id: req.id,
         type: 'vlm:summary',
-        summary: decoded[0] ?? '',
+        summary: summaryText,
         elapsedMs: performance.now() - t0,
       });
     } catch (err) {

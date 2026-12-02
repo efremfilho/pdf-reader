@@ -113,6 +113,13 @@ test('Stage 4 visual summaries: Chrome Prompt API checks language support, passe
   await page.getByTestId('file-input').setInputFiles(PT_1COL_PDF);
   await expect(page.getByTestId('reader-view')).toBeVisible({ timeout: 30_000 });
 
+  // Inline CTA under figures/tables and inside the Settings popover informs user that PT needs local VLM opt-in.
+  await expect(page.getByTestId('visual-enable-ai').first()).toBeVisible();
+  await page.getByTestId('player-skip-btn').click();
+  await expect(page.getByTestId('popover-visual-hint')).toBeVisible();
+  await expect(page.getByTestId('popover-enable-vlm')).toBeVisible();
+  await page.getByTestId('player-skip-btn').click();
+
   // Open side drawer and verify opt-in button shows VLM download size (~716–788 MB) and caption-only status.
   await page.getByTestId('menu-toggle').click();
   await expect(page.getByTestId('visual-summary-status')).toContainText(/Caption only|Só legenda/);

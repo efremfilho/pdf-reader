@@ -291,6 +291,25 @@ export class SynchronizedAudioPlayer {
     }
   }
 
+  /**
+   * Restores a saved reading cursor position without auto-playing, highlighting
+   * and scrolling smoothly to the restored sentence.
+   */
+  restoreIndex(index: number): void {
+    if (this.queue.length === 0) return;
+    const clamped = Math.max(0, Math.min(this.queue.length - 1, index));
+    this.currentIndex = clamped;
+    const item = this.queue[clamped];
+    if (item) {
+      this.highlighter.setActiveSentence(item.sentenceId, true);
+      this.callbacks.onAutoScrollSentence?.(item.sentenceId);
+    }
+    if (this.engine.isLoaded?.(this.voice) && this.status === 'idle') {
+      this.synthQueue.startInitialPrebuffer(clamped);
+    }
+    this.emitState();
+  }
+
   setQueue(queue: ReadingQueueItem[], lang: string, voice: string): void {
     const prevItem = this.queue[this.currentIndex];
     const prevSentenceId = prevItem?.sentenceId ?? null;

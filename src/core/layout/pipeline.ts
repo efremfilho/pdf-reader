@@ -602,6 +602,10 @@ export async function assembleDocument(
         : type === 'list_item'
           ? entry.text.replace(BULLET_LINE_RE, '').trim()
           : entry.text;
+    const embeddedVisualText =
+      type === 'figure' && entry.text.trim() && entry.text.trim() !== (entry.caption ?? '').trim()
+        ? entry.text.trim()
+        : undefined;
 
     blocks.push({
       id: makeStableBlockId(entry.pageIndex, type, entry.region.bbox),
@@ -611,6 +615,7 @@ export async function assembleDocument(
       bbox: entry.region.bbox,
       text: cleanedText,
       caption: entry.caption,
+      embeddedVisualText,
       tableRows: entry.tableRows,
       croppedImage,
       sentences: [],

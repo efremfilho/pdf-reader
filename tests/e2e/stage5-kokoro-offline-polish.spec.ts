@@ -49,8 +49,12 @@ test('Stage 5: Kokoro-82M EN native word timestamps, offline cached playback, pt
   );
   expect(overflowPx).toBeLessThanOrEqual(2);
 
-  // 2) Select Kokoro-82M English voice (`kokoro:af_heart`) and start playback.
+  // 2) Select Kokoro-82M English voice (`kokoro:af_heart`) inside Side Drawer and start playback.
+  await page.getByTestId('menu-toggle').click();
+  await expect(page.getByTestId('speech-lang-select')).toHaveValue('auto');
   await page.getByTestId('voice-select').selectOption('kokoro:af_heart');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('side-drawer')).toBeHidden();
   await page.getByTestId('player-play-pause').click();
   await expect(page.getByTestId('player-play-pause')).toHaveText('⏸', { timeout: 240_000 });
 
@@ -72,12 +76,15 @@ test('Stage 5: Kokoro-82M EN native word timestamps, offline cached playback, pt
   await page.keyboard.press('Space');
   await expect(page.getByTestId('player-play-pause')).toHaveText('▶');
 
-  // 3) Switching speech language to PT switches from Kokoro EN to Supertonic 3 PT-BR (`F1`),
+  // 3) Switching speech language to PT inside Side Drawer switches from Kokoro EN to Supertonic 3 PT-BR (`F1`),
   //    and manually switching to Kokoro Brazilian Portuguese (`kokoro:pf_dora`) plays immediately
   //    with native word timestamps too!
+  await page.getByTestId('menu-toggle').click();
   await page.getByTestId('speech-lang-select').selectOption('pt');
   await expect(page.getByTestId('voice-select')).toHaveValue('F1');
   await page.getByTestId('voice-select').selectOption('kokoro:pf_dora');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('side-drawer')).toBeHidden();
   await page.getByTestId('player-play-pause').click();
   await expect(page.getByTestId('player-play-pause')).toHaveText('⏸', { timeout: 60_000 });
   await expect(page.getByTestId('player-bar')).toHaveAttribute('data-timing-source', 'native', {
@@ -108,8 +115,11 @@ test('Stage 5: Kokoro-82M EN native word timestamps, offline cached playback, pt
     await page.getByTestId('file-input').setInputFiles(EN_1COL_PDF);
     await expect(page.getByTestId('reader-view')).toBeVisible({ timeout: 30_000 });
 
+    await page.getByTestId('menu-toggle').click();
     await page.getByTestId('speech-lang-select').selectOption('en');
     await page.getByTestId('voice-select').selectOption('kokoro:af_heart');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('side-drawer')).toBeHidden();
     await page.getByTestId('player-play-pause').click();
     await expect(page.getByTestId('player-play-pause')).toHaveText('⏸', { timeout: 30_000 });
     await expect(page.getByTestId('player-bar')).toHaveAttribute('data-timing-source', 'native', {

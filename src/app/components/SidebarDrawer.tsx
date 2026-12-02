@@ -1,5 +1,8 @@
 import { useEffect } from 'react';
 import { formatDurationHuman } from '../../core/tts/adaptive-buffer.ts';
+import { KOKORO_EN_VOICES, KOKORO_PT_VOICES } from '../../core/tts/kokoro-engine.ts';
+import { RAPIDO_PT_VOICES } from '../../core/tts/rapido-engine.ts';
+import { SUPERTONIC_VOICES } from '../../core/tts/supertonic-engine.ts';
 import type { ExecutionBackend, LayoutAnalyzerMode } from '../../core/types.ts';
 import type { VisualSummarizerId } from '../../core/visual/types.ts';
 import type { AboutSectionId, UiLang, UiMessages } from '../i18n.ts';
@@ -8,6 +11,7 @@ import { InfoTooltip } from './InfoTooltip.tsx';
 type ActiveView = 'reader' | 'layout' | 'about';
 
 export type AudioExportScope = 'all' | 'page' | 'next-10' | 'from-current';
+export type SpeechLangPreference = 'auto' | 'pt' | 'en';
 
 export interface ExportScopeSummary {
   totalPages: number;
@@ -42,7 +46,10 @@ interface SidebarDrawerProps {
   analyzerMode: LayoutAnalyzerMode;
   backend: ExecutionBackend;
   fontSizePx: number;
-  focusMode: boolean;
+  voice: string;
+  speechLang: 'pt' | 'en';
+  speechLangMode: SpeechLangPreference;
+  detectedDocLang: 'pt' | 'en';
   theme: 'light' | 'dark';
   uiLang: UiLang;
   activeSummarizerId: VisualSummarizerId;
@@ -59,7 +66,8 @@ interface SidebarDrawerProps {
   onAnalyzerChange: (mode: LayoutAnalyzerMode) => void;
   onBackendChange: (backend: ExecutionBackend) => void;
   onFontSizeChange: (size: number) => void;
-  onFocusModeChange: (enabled: boolean) => void;
+  onVoiceChange: (voice: string) => void;
+  onSpeechLangModeChange: (mode: SpeechLangPreference) => void;
   onThemeChange: (theme: 'light' | 'dark') => void;
   onUiLangChange: (lang: UiLang) => void;
   onToggleVlmOptIn: () => void;
@@ -81,7 +89,10 @@ export function SidebarDrawer({
   analyzerMode,
   backend,
   fontSizePx,
-  focusMode,
+  voice,
+  speechLang,
+  speechLangMode,
+  detectedDocLang,
   theme,
   uiLang,
   activeSummarizerId,
@@ -98,7 +109,8 @@ export function SidebarDrawer({
   onAnalyzerChange,
   onBackendChange,
   onFontSizeChange,
-  onFocusModeChange,
+  onVoiceChange,
+  onSpeechLangModeChange,
   onThemeChange,
   onUiLangChange,
   onToggleVlmOptIn,
@@ -359,6 +371,96 @@ export function SidebarDrawer({
           <div data-testid="settings-panel" className="drawer-settings-group">
             <section className="drawer-section">
               <div className="drawer-section-title">
+                <span>{messages.drawerVoiceSection}</span>
+                <InfoTooltip
+                  topic={messages.voiceLabel}
+                  text={messages.tooltipVoice}
+                  sectionId="about-voices"
+                  messages={messages}
+                  onOpenAbout={(sec) => {
+                    onClose();
+                    onOpenAbout(sec);
+                  }}
+                  testId="tooltip-player-voice"
+                />
+              </div>
+
+              <div className="drawer-field">
+                <label className="drawer-field-label" htmlFor="drawer-speech-lang-select">
+                  <span>{messages.speechLangLabel}</span>
+                </label>
+                <select
+                  id="drawer-speech-lang-select"
+                  data-testid="speech-lang-select"
+                  value={speechLangMode}
+                  onChange={(e) =>
+                    onSpeechLangModeChange(e.target.value as SpeechLangPreference)
+                  }
+                >
+                  <option value="auto">{messages.speechLangAuto(detectedDocLang)}</option>
+                  <option value="pt">{messages.speechLangPt}</option>
+                  <option value="en">{messages.speechLangEn}</option>
+                </select>
+              </div>
+
+              <div className="drawer-field">
+                <label className="drawer-field-label" htmlFor="drawer-voice-select">
+                  <span>{messages.voiceLabel}</span>
+                </label>
+                <select
+                  id="drawer-voice-select"
+                  data-testid="voice-select"
+                  value={voice}
+                  onChange={(e) => onVoiceChange(e.target.value)}
+                >
+                  {speechLang === 'pt' ? (
+                    <>
+                      <optgroup label={messages.voiceGroupSupertonicPt}>
+                        {SUPERTONIC_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label={messages.voiceGroupKokoroPt}>
+                        {KOKORO_PT_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label={messages.voiceGroupRapidoPt}>
+                        {RAPIDO_PT_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    </>
+                  ) : (
+                    <>
+                      <optgroup label={messages.voiceGroupSupertonic}>
+                        {SUPERTONIC_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label={messages.voiceGroupKokoro}>
+                        {KOKORO_EN_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    </>
+                  )}
+                </select>
+              </div>
+            </section>
+
+            <section className="drawer-section">
+              <div className="drawer-section-title">
                 <span>{messages.drawerAiSection}</span>
               </div>
 
@@ -494,31 +596,6 @@ export function SidebarDrawer({
                   value={fontSizePx}
                   onChange={(e) => onFontSizeChange(Number(e.target.value))}
                 />
-              </div>
-
-              <div className="drawer-field">
-                <div className="drawer-field-label">
-                  <label className="checkbox-inline" htmlFor="drawer-focus-mode">
-                    <input
-                      id="drawer-focus-mode"
-                      type="checkbox"
-                      checked={focusMode}
-                      data-testid="focus-mode-toggle"
-                      onChange={(e) => onFocusModeChange(e.target.checked)}
-                    />
-                    <span>{messages.focusModeLabel}</span>
-                  </label>
-                  <InfoTooltip
-                    topic={messages.focusModeLabel}
-                    text={messages.focusModeTooltip}
-                    sectionId="about-playback"
-                    messages={messages}
-                    onOpenAbout={(sec) => {
-                      onClose();
-                      onOpenAbout(sec);
-                    }}
-                  />
-                </div>
               </div>
 
               <div className="drawer-field">

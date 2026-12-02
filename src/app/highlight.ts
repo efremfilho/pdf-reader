@@ -28,7 +28,6 @@ function createHighlight(range: Range): unknown | null {
 
 export class ReaderHighlighter {
   private activeSentenceEl: HTMLElement | null = null;
-  private activeBlockEl: HTMLElement | null = null;
   private activeSentenceId: string | null = null;
   private activeWordKey: string | null = null;
 
@@ -59,8 +58,8 @@ export class ReaderHighlighter {
   }
 
   /**
-   * Highlights the sentence element matching `sentenceId`, tags its parent block
-   * for Speechify-style Focus Mode, and smoothly scrolls into the reading sweet spot.
+   * Highlights the sentence element matching `sentenceId` and smoothly scrolls
+   * into the eye-level reading sweet spot.
    */
   setActiveSentence(sentenceId: string | null, autoScroll: boolean): HTMLElement | null {
     if (this.activeSentenceId === sentenceId && this.activeSentenceEl?.isConnected) {
@@ -74,10 +73,6 @@ export class ReaderHighlighter {
       delete this.activeSentenceEl.dataset.activeSentence;
       this.activeSentenceEl.removeAttribute('aria-current');
       this.activeSentenceEl = null;
-    }
-    if (this.activeBlockEl) {
-      delete this.activeBlockEl.dataset.activeBlock;
-      this.activeBlockEl = null;
     }
     this.activeSentenceId = sentenceId;
     this.activeWordKey = null;
@@ -100,12 +95,6 @@ export class ReaderHighlighter {
     el.dataset.activeSentence = 'true';
     el.setAttribute('aria-current', 'location');
     this.activeSentenceEl = el;
-
-    const blockEl = el.closest<HTMLElement>('[data-block-id]');
-    if (blockEl) {
-      blockEl.dataset.activeBlock = 'true';
-      this.activeBlockEl = blockEl;
-    }
 
     if (registry) {
       const range = document.createRange();
@@ -171,10 +160,6 @@ export class ReaderHighlighter {
       delete this.activeSentenceEl.dataset.activeWord;
       this.activeSentenceEl.removeAttribute('aria-current');
       this.activeSentenceEl = null;
-    }
-    if (this.activeBlockEl) {
-      delete this.activeBlockEl.dataset.activeBlock;
-      this.activeBlockEl = null;
     }
     this.activeSentenceId = null;
     this.activeWordKey = null;

@@ -106,7 +106,28 @@ test('Side drawer, mobile docked PlayerBar, centered scan-to-audio loader, About
   expect(mobileLayout.dockTop).toBeGreaterThan(mobileLayout.innerH - 220);
   expect(mobileLayout.playVisible).toBe(true);
 
-  // 6) PlayerBar tooltip links directly to #about-voices and Back returns to the open PDF!
+  // 6) PlayerBar stays minimal (only Speed + Settings; voice/language live in the Side Drawer,
+  //    and Focus Mode is completely removed).
+  const playerBar = page.getByTestId('player-bar');
+  await expect(playerBar.getByTestId('player-speed-btn')).toBeVisible();
+  await expect(playerBar.getByTestId('player-skip-btn')).toBeVisible();
+  await expect(playerBar.getByTestId('voice-select')).toHaveCount(0);
+  await expect(playerBar.getByTestId('speech-lang-select')).toHaveCount(0);
+  await expect(page.getByTestId('topbar-focus-toggle')).toHaveCount(0);
+
+  // Voice & auto-detected language live in the Side Drawer; its tooltip jumps to #about-voices!
+  await page.getByTestId('menu-toggle').click();
+  await expect(page.getByTestId('focus-mode-toggle')).toHaveCount(0);
+  await expect(page.getByTestId('speech-lang-select')).toHaveValue('auto');
+  await expect(page.getByTestId('speech-lang-select').locator('option[value="auto"]')).toContainText('Auto (PT)');
+  await expect(page.getByTestId('tab-layout')).toBeEnabled();
+  await expect(page.getByTestId('copy-markdown')).toBeEnabled();
+  await expect(page.getByTestId('download-md')).toBeEnabled();
+  await expect(page.getByTestId('export-scope-select')).toBeEnabled();
+  await expect(page.getByTestId('export-scope-select')).toHaveValue('all');
+  await page.getByTestId('export-scope-select').selectOption('page');
+  await expect(page.getByTestId('download-audio')).toBeEnabled();
+
   await page.getByTestId('tooltip-player-voice').click();
   await expect(page.getByTestId('tooltip-popover-about-voices')).toBeVisible();
   await page.getByTestId('tooltip-link-about-voices').click();
@@ -117,24 +138,38 @@ test('Side drawer, mobile docked PlayerBar, centered scan-to-audio loader, About
   await expect(page.getByTestId('reader-view')).toBeVisible();
   await expect(page.getByTestId('player-bar')).toBeVisible();
 
-  // 7) Focus mode toggle works from topbar without overflowing 390px mobile viewport,
-  //    and drawer document buttons + default full-document audio export range are enabled.
-  await page.getByTestId('topbar-focus-toggle').click();
-  await expect(page.getByTestId('reader-view')).toHaveAttribute('data-focus-mode', 'true');
-  const overflowAfterFocus = await page.evaluate(
+  // 7) Topbar Reset button replaces Focus Mode without overflowing 390px mobile viewport,
+  //    asks for confirmation, and preserves a local IndexedDB recovery snapshot across reload!
+  await expect(page.getByTestId('topbar-reset-btn')).toBeVisible();
+  const overflowWithReset = await page.evaluate(
     () => document.documentElement.scrollWidth - window.innerWidth,
   );
-  expect(overflowAfterFocus).toBeLessThanOrEqual(0);
+  expect(overflowWithReset).toBeLessThanOrEqual(0);
 
-  await page.getByTestId('menu-toggle').click();
-  await expect(page.getByTestId('focus-mode-toggle')).toBeChecked();
-  await expect(page.getByTestId('tab-layout')).toBeEnabled();
-  await expect(page.getByTestId('copy-markdown')).toBeEnabled();
-  await expect(page.getByTestId('download-md')).toBeEnabled();
-  await expect(page.getByTestId('export-scope-select')).toBeEnabled();
-  await expect(page.getByTestId('export-scope-select')).toHaveValue('all');
-  await page.getByTestId('export-scope-select').selectOption('page');
-  await expect(page.getByTestId('download-audio')).toBeEnabled();
+  // Cancel keeps the open PDF untouched.
+  await page.getByTestId('topbar-reset-btn').click();
+  await expect(page.getByTestId('reset-confirm-dialog')).toBeVisible();
+  await page.getByTestId('reset-confirm-cancel').click();
+  await expect(page.getByTestId('reset-confirm-dialog')).toHaveCount(0);
+  await expect(page.getByTestId('reader-view')).toBeVisible();
+
+  // Confirm Reset returns to home screen with a 1-click local recovery card that survives reload.
+  await page.getByTestId('topbar-reset-btn').click();
+  await page.getByTestId('reset-confirm-ok').click();
+  await expect(page.getByTestId('empty-screen')).toBeVisible();
+  await expect(page.getByTestId('session-recovery-card')).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByTestId('session-recovery-card')).toBeVisible({ timeout: 15_000 });
+  await page.getByTestId('session-restore-btn').click();
+  await expect(page.getByTestId('reader-view')).toBeVisible({ timeout: 25_000 });
+
+  // Reset again and Discard permanently wipes the recovery card.
+  await page.getByTestId('topbar-reset-btn').click();
+  await page.getByTestId('reset-confirm-ok').click();
+  await expect(page.getByTestId('session-recovery-card')).toBeVisible();
+  await page.getByTestId('session-discard-btn').click();
+  await expect(page.getByTestId('session-recovery-card')).toHaveCount(0);
 
   await context.close();
   expect(consoleErrors).toEqual([]);

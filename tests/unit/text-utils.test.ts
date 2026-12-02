@@ -35,13 +35,24 @@ describe('text-utils', () => {
     expect(shouldMergeParagraphs('Complete sentence.', 'Next sentence.')).toBe(false);
   });
 
-  it('detects Portuguese vs English accurately', () => {
+  it('detects Portuguese vs English accurately across full multi-section documents', () => {
     expect(
       detectLanguage('Este leitor de PDF funciona inteiramente no navegador com voz em português.'),
     ).toBe('pt');
     expect(
       detectLanguage('This PDF reader runs entirely inside your browser with neural speech.'),
     ).toBe('en');
+
+    // Portuguese thesis starting with a long English abstract should still detect Portuguese.
+    const enAbstract =
+      'Abstract. This paper evaluates prompting strategies for the classification of inappropriate comments in online platforms using language models and benchmark datasets. '.repeat(
+        18,
+      );
+    const ptBody =
+      'Resumo e introdução. Este trabalho apresenta uma avaliação detalhada das estratégias de engenharia de prompts para a classificação de comentários inadequados em plataformas digitais no Brasil, analisando precisão, cobertura e custo computacional em diferentes modelos. '.repeat(
+        40,
+      );
+    expect(detectLanguage(`${enAbstract}\n${ptBody}`)).toBe('pt');
   });
 
   it('splits sentences while preserving academic & Portuguese abbreviations', () => {

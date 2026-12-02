@@ -73,20 +73,40 @@ const PT_STOPWORDS = new Set([
   'são', 'como', 'por', 'mais', 'este', 'esta', 'entre', 'sobre', 'também',
   'pelo', 'pela', 'nos', 'nas', 'aos', 'em', 'no', 'na', 'os', 'as', 'ou',
   'se', 'ao', 'foi', 'ser', 'sem', 'página', 'figura', 'tabela', 'resumo',
-  'introdução', 'conclusão',
+  'introdução', 'conclusão', 'mas', 'quando', 'onde', 'mesmo', 'ainda', 'pode',
+  'podem', 'isso', 'esse', 'essa', 'esses', 'essas', 'muito', 'forma', 'assim',
+  'dados', 'modelo', 'resultados', 'trabalho', 'estudo', 'análise', 'através',
 ]);
 
 const EN_STOPWORDS = new Set([
   'the', 'and', 'of', 'to', 'in', 'for', 'with', 'that', 'this', 'from',
   'are', 'can', 'which', 'between', 'without', 'page', 'figure', 'table',
   'abstract', 'introduction', 'conclusion', 'across', 'each', 'when', 'where',
+  'is', 'was', 'were', 'have', 'has', 'been', 'will', 'would', 'should', 'could',
+  'their', 'there', 'these', 'those', 'about', 'into', 'through', 'using', 'based',
+  'results', 'study', 'analysis', 'however', 'therefore', 'because', 'while',
 ]);
 
 /**
  * Lightweight deterministic language detector (`pt` vs `en`).
+ * Samples evenly across beginning, middle, and end of long documents so an English
+ * abstract on page 1 of a Brazilian Portuguese thesis never misclassifies the PDF.
  */
 export function detectLanguage(text: string): 'pt' | 'en' {
-  const sample = text.slice(0, 6000).toLowerCase();
+  const trimmed = text.trim();
+  let sample: string;
+  if (trimmed.length <= 12_000) {
+    sample = trimmed.toLowerCase();
+  } else {
+    const mid = Math.floor(trimmed.length / 2);
+    sample = [
+      trimmed.slice(0, 4000),
+      trimmed.slice(Math.max(0, mid - 2000), mid + 2000),
+      trimmed.slice(-4000),
+    ]
+      .join(' ')
+      .toLowerCase();
+  }
   const words = sample.match(/[a-zà-öø-ÿ]+/g) ?? [];
   let ptScore = 0;
   let enScore = 0;

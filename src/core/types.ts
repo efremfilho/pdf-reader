@@ -129,6 +129,8 @@ export interface Block {
   bbox: BBox;
   text: string;
   caption?: string;
+  /** Optional embedded PDF vector text extracted inside a figure/chart bounding box. */
+  embeddedVisualText?: string;
   tableRows?: string[][];
   croppedImage?: Uint8Array;
   summary?: string;
