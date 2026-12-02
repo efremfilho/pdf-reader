@@ -89,7 +89,7 @@ describe('TTS engine load resilience & progress fan-out', () => {
       };
     };
 
-    const engine = new SupertonicTtsEngine(factory, 'wasm');
+    const engine = new SupertonicTtsEngine(factory, 'wasm', 1);
 
     await expect(engine.load()).rejects.toThrow('Worker startup crash');
     expect(terminated).toEqual([1]);
@@ -98,5 +98,49 @@ describe('TTS engine load resilience & progress fan-out', () => {
     await expect(engine.load()).resolves.toBeUndefined();
     expect(attempt).toBe(2);
     expect(engine.isLoaded()).toBe(true);
+  });
+
+  it('warms secondary WASM helper worker and executes concurrent Supertonic synthesis in parallel', async () => {
+    const workerCalls: number[] = [];
+    let workerId = 0;
+
+    const factory = (): SupertonicWorkerAdapter => {
+      const id = ++workerId;
+      return {
+        init: vi.fn(async () => ({
+          actualBackend: 'wasm' as const,
+          dtypeDescription: 'mixed-q8',
+          downloadBytes: 0,
+          loadMs: 5,
+        })),
+        synthesize: vi.fn(async () => {
+          workerCalls.push(id);
+          await new Promise((r) => setTimeout(r, 15));
+          return {
+            pcm: new Float32Array(4410).fill(0.1),
+            sampleRate: 44_100,
+            audioDurationSec: 0.1,
+            synthMs: 15,
+            rtf: 0.15,
+          };
+        }),
+        terminate: vi.fn(),
+      };
+    };
+
+    const engine = new SupertonicTtsEngine(factory, 'wasm', 2);
+    await engine.load();
+    // Helper warmup resolves asynchronously in the background without blocking load().
+    await new Promise((r) => setTimeout(r, 5));
+    expect(engine.getConcurrency()).toBe(2);
+    expect(workerId).toBe(2);
+
+    await Promise.all([
+      engine.synthesize('Primeira frase.', { lang: 'pt', voice: 'F1', priority: true }),
+      engine.synthesize('Segunda frase.', { lang: 'pt', voice: 'F1' }),
+    ]);
+
+    expect(new Set(workerCalls)).toEqual(new Set([1, 2]));
+    engine.dispose();
   });
 });

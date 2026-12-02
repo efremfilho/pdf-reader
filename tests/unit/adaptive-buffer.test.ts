@@ -33,8 +33,9 @@ describe('AdaptiveBufferAdvisor & DownloadSpeedTracker', () => {
 
     expect(at1x.loadRatio).toBeCloseTo(0.8, 2);
     expect(at25x.loadRatio).toBeCloseTo(2.0, 2);
-    // At 2.5x speed, loadRatio=2.0 -> demands a much deeper cushion before resuming
-    expect(at25x.rebufferTargetSec).toBeGreaterThanOrEqual(30);
+    // At 2.5x speed, loadRatio=2.0 -> demands a deeper cushion while staying wall-time bounded (<= 30s)
+    expect(at25x.rebufferTargetSec).toBeGreaterThan(at1x.rebufferTargetSec);
+    expect(at25x.rebufferTargetSec).toBeLessThanOrEqual(30);
     expect(at25x.lookaheadSec).toBeGreaterThan(at1x.lookaheadSec);
   });
 

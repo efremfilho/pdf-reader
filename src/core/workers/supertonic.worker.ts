@@ -132,7 +132,10 @@ function concatPcmChunks(chunks: Float32Array[], sampleRate: number): Float32Arr
   return out;
 }
 
-async function handleSupertonicRequest(req: TtsWorkerRequest): Promise<void> {
+async function handleSupertonicRequest(
+  req: TtsWorkerRequest,
+  enqueuedEpoch: number,
+): Promise<void> {
 
   if (req.type === 'tts:init') {
     const t0 = performance.now();
@@ -276,13 +279,17 @@ async function handleSupertonicRequest(req: TtsWorkerRequest): Promise<void> {
       const pcmParts: Float32Array[] = [];
 
       for (const chunk of chunks.length > 0 ? chunks : ['.']) {
+        if (enqueuedEpoch !== supertonicCancelEpoch) {
+          post({ id: req.id, type: 'error', message: 'Synthesis cancelled' });
+          return;
+        }
         const wrapped = wrapSupertonicChunk(chunk, req.lang);
         const rawOutput = await (ttsPipeline as unknown as (
           text: string,
           options: Record<string, unknown>,
         ) => Promise<{ audio: Float32Array; sampling_rate: number }>)(wrapped, {
           speaker_embeddings: voiceEmbedding,
-          num_inference_steps: req.numInferenceSteps ?? 5,
+          num_inference_steps: req.numInferenceSteps ?? 4,
           speed: 1.0, // Always synthesize at 1x; playback speed is controlled live by HTMLAudioElement.playbackRate
         });
 
@@ -292,6 +299,11 @@ async function handleSupertonicRequest(req: TtsWorkerRequest): Promise<void> {
             : Float32Array.from(rawOutput.audio);
         if (rawOutput.sampling_rate) sampleRate = rawOutput.sampling_rate;
         pcmParts.push(part);
+      }
+
+      if (enqueuedEpoch !== supertonicCancelEpoch) {
+        post({ id: req.id, type: 'error', message: 'Synthesis cancelled' });
+        return;
       }
 
       let pcm = concatPcmChunks(pcmParts, sampleRate);
@@ -313,13 +325,17 @@ async function handleSupertonicRequest(req: TtsWorkerRequest): Promise<void> {
         loadedBackend = 'wasm';
         const retryParts: Float32Array[] = [];
         for (const chunk of chunks.length > 0 ? chunks : ['.']) {
+          if (enqueuedEpoch !== supertonicCancelEpoch) {
+            post({ id: req.id, type: 'error', message: 'Synthesis cancelled' });
+            return;
+          }
           const wrapped = wrapSupertonicChunk(chunk, req.lang);
           const retryOut = await (ttsPipeline as unknown as (
             text: string,
             options: Record<string, unknown>,
           ) => Promise<{ audio: Float32Array; sampling_rate: number }>)(wrapped, {
             speaker_embeddings: voiceEmbedding,
-            num_inference_steps: req.numInferenceSteps ?? 5,
+            num_inference_steps: req.numInferenceSteps ?? 4,
             speed: 1.0,
           });
           retryParts.push(
@@ -371,6 +387,6 @@ self.onmessage = (event: MessageEvent<TtsWorkerRequest>) => {
       post({ id: req.id, type: 'error', message: 'Synthesis cancelled' });
       return;
     }
-    return handleSupertonicRequest(req);
+    return handleSupertonicRequest(req, enqueuedEpoch);
   });
 };

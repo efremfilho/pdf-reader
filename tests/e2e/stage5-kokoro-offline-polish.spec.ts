@@ -72,11 +72,11 @@ test('Stage 5: Kokoro-82M EN native word timestamps, offline cached playback, pt
   await page.keyboard.press('Space');
   await expect(page.getByTestId('player-play-pause')).toHaveText('▶');
 
-  // 3) Switching speech language to PT automatically selects Rápido PT-BR (`rapido:0`),
+  // 3) Switching speech language to PT switches from Kokoro EN to Supertonic 3 PT-BR (`F1`),
   //    and manually switching to Kokoro Brazilian Portuguese (`kokoro:pf_dora`) plays immediately
   //    with native word timestamps too!
   await page.getByTestId('speech-lang-select').selectOption('pt');
-  await expect(page.getByTestId('voice-select')).toHaveValue('rapido:0');
+  await expect(page.getByTestId('voice-select')).toHaveValue('F1');
   await page.getByTestId('voice-select').selectOption('kokoro:pf_dora');
   await page.getByTestId('player-play-pause').click();
   await expect(page.getByTestId('player-play-pause')).toHaveText('⏸', { timeout: 60_000 });

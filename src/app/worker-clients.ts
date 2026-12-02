@@ -261,7 +261,7 @@ export function createSupertonicWorkerClient(): SupertonicWorkerAdapter {
         loadMs: res.loadMs,
       };
     },
-    async synthesize(text: string, lang: string, voice = 'F1', numInferenceSteps = 5) {
+    async synthesize(text: string, lang: string, voice = 'F1', numInferenceSteps = 4) {
       const res = await rpc.call({
         id: makeId(),
         type: 'tts:synthesize',

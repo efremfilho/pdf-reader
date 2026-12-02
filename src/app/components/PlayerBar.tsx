@@ -382,22 +382,22 @@ export function PlayerBar({
             >
               {speechLang === 'pt' ? (
                 <>
-                  <optgroup label={messages.voiceGroupRapidoPt}>
-                    {RAPIDO_PT_VOICES.map((v) => (
+                  <optgroup label={messages.voiceGroupSupertonicPt}>
+                    {SUPERTONIC_VOICES.map((v) => (
                       <option key={v.id} value={v.id}>
                         {v.label}
                       </option>
                     ))}
                   </optgroup>
-                  <optgroup label={messages.voiceGroupSupertonicPt}>
-                    {SUPERTONIC_VOICES.map((v) => (
+                  <optgroup label={messages.voiceGroupKokoroPt}>
+                    {KOKORO_PT_VOICES.map((v) => (
                       <option key={v.id} value={v.id}>
-                        {v.id}
+                        {v.label}
                       </option>
                     ))}
                   </optgroup>
-                  <optgroup label={messages.voiceGroupKokoroPt}>
-                    {KOKORO_PT_VOICES.map((v) => (
+                  <optgroup label={messages.voiceGroupRapidoPt}>
+                    {RAPIDO_PT_VOICES.map((v) => (
                       <option key={v.id} value={v.id}>
                         {v.label}
                       </option>
@@ -409,7 +409,7 @@ export function PlayerBar({
                   <optgroup label={messages.voiceGroupSupertonic}>
                     {SUPERTONIC_VOICES.map((v) => (
                       <option key={v.id} value={v.id}>
-                        {v.id}
+                        {v.label}
                       </option>
                     ))}
                   </optgroup>

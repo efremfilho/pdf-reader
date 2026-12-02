@@ -193,8 +193,10 @@ export class SynthesisQueue {
     maxClips: number,
     onProgress?: (readySec: number, targetSec: number) => void,
     shouldAbort?: () => boolean,
+    maxWaitMs = 9500,
   ): Promise<SynthesizedClip> {
     const start = Math.max(0, Math.min(this.queue.length - 1, startIndex));
+    const tStart = performance.now();
     this.anchorIndex = start;
     this.activeLookaheadSec = Math.max(this.lookaheadSec, minAudioSec + 20);
     this.running = true;
@@ -207,11 +209,15 @@ export class SynthesisQueue {
     let stats = this.getBufferedAheadStats(start, true);
     onProgress?.(stats.durationSec, minAudioSec);
 
+    // Resume as soon as >= 82% of target cushion is buffered (avoids waiting an extra
+    // 8s sentence just to close 17s -> 18s!) or when the wall-clock cap is reached.
+    const resumeThresholdSec = minAudioSec * 0.82;
     while (
       !shouldAbort?.() &&
-      stats.durationSec < minAudioSec &&
+      stats.durationSec < resumeThresholdSec &&
       stats.count < maxClips &&
-      start + stats.count < this.queue.length
+      start + stats.count < this.queue.length &&
+      performance.now() - tStart < maxWaitMs
     ) {
       await this.ensureAt(start + stats.count);
       if (shouldAbort?.()) break;

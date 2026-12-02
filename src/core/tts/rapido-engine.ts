@@ -90,7 +90,7 @@ export class RapidoTtsEngine implements TtsEngine {
 
   getConcurrency(): number {
     if (!this.loaded || this.maxWorkers <= 1 || this.helperFailed) return 1;
-    return this.maxWorkers;
+    return this.helperLoaded ? this.maxWorkers : 1;
   }
 
   displayNameForVoice(): string {
@@ -208,18 +208,16 @@ export class RapidoTtsEngine implements TtsEngine {
     const steps = options.numInferenceSteps ?? 4;
 
     // Route priority utterances to the faster primary (WebGPU) slot whenever idle.
-    // When primary is busy, dispatch concurrent lookahead sentences to the CPU helper slot.
-    let useHelper = false;
-    if (this.maxWorkers > 1 && !this.helperFailed && this.primaryInFlight > 0) {
-      if (this.helperLoaded && this.helperAdapter && this.helperInFlight < this.primaryInFlight) {
-        useHelper = true;
-      } else if (!this.helperLoaded && this.helperLoadPromise && !options.priority) {
-        await this.helperLoadPromise;
-        if (this.helperLoaded && this.helperAdapter && this.helperInFlight <= this.primaryInFlight) {
-          useHelper = true;
-        }
-      }
-    }
+    // Dispatch concurrent lookahead to the CPU helper ONLY once it is already warm
+    // so synthesis never blocks waiting on cold helper startup.
+    const useHelper = Boolean(
+      this.maxWorkers > 1 &&
+        !this.helperFailed &&
+        this.helperLoaded &&
+        this.helperAdapter &&
+        this.primaryInFlight > 0 &&
+        this.helperInFlight < this.primaryInFlight,
+    );
 
     const chosen = useHelper && this.helperAdapter ? this.helperAdapter : this.adapter;
     if (useHelper) this.helperInFlight++;

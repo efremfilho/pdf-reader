@@ -102,6 +102,10 @@ export class SynchronizedAudioPlayer {
   private playToken = 0;
   private rafId: number | null = null;
   private lastUiTimeUpdate = 0;
+  private lastPlayAdvanceTs = 0;
+  private lastPlayAdvanceTime = -1;
+  private stalledNudgeCount = 0;
+  private handlingSentenceEnded = false;
   private autoScrollEnabled = true;
 
   private modelProgressText: string | null = null;
@@ -235,6 +239,10 @@ export class SynchronizedAudioPlayer {
     return this.bufferAdvisor;
   }
 
+  isPlayingOrBuffering(): boolean {
+    return this.status === 'playing' || this.status === 'buffering' || this.status === 'loading-model';
+  }
+
   private computeRemaining1xSec(fromIndex: number): number {
     const realDurations = this.synthQueue.getRealDurationsMap();
     let total = 0;
@@ -317,6 +325,7 @@ export class SynchronizedAudioPlayer {
 
     if (voiceOrLangChanged) {
       this.playToken++;
+      this.handlingSentenceEnded = false;
       this.stopRafLoop();
       this.activeAudio.pause();
       this.standbyAudio.pause();
@@ -324,6 +333,9 @@ export class SynchronizedAudioPlayer {
       this.activeWord = null;
       this.standbyKey = null;
       this.standbyIndex = -1;
+      this.rebufferReadySec = 0;
+      this.rebufferTargetSec = 0;
+      this.bufferAdvisor.reset();
       this.error = null;
       this.modelProgressText = null;
       this.modelDownloadPercent = null;
@@ -336,7 +348,7 @@ export class SynchronizedAudioPlayer {
       this.status = 'idle';
       this.emitState();
       // If the newly selected voice shares an already-loaded engine (e.g. switching
-      // Clara -> Bruno -> Marina -> Lucas in Rápido PT-BR), start prebuffering immediately!
+      // between Supertonic 3 voices F1–M5), start prebuffering immediately!
       if (this.engine.isLoaded?.(voice)) {
         this.synthQueue.startInitialPrebuffer(this.currentIndex);
       }
@@ -369,18 +381,32 @@ export class SynchronizedAudioPlayer {
   async togglePlayPause(): Promise<void> {
     if (this.queue.length === 0) return;
 
-    if (this.status === 'playing') {
+    if (
+      this.status === 'playing' ||
+      this.status === 'buffering' ||
+      this.status === 'loading-model'
+    ) {
       this.pause();
       return;
     }
 
     this.unlockAudioElementsSync();
 
-    if (this.status === 'paused' && this.activeClip && this.activeAudio.src) {
+    if (
+      this.status === 'paused' &&
+      this.activeClip &&
+      this.activeAudio.src &&
+      !this.activeAudio.ended
+    ) {
       this.error = null;
       applyPlaybackRate(this.activeAudio, this.speed);
       try {
         await this.activeAudio.play();
+        applyPlaybackRate(this.activeAudio, this.speed);
+        this.handlingSentenceEnded = false;
+        this.lastPlayAdvanceTs = performance.now();
+        this.lastPlayAdvanceTime = this.activeAudio.currentTime;
+        this.stalledNudgeCount = 0;
         this.status = 'playing';
         this.synthQueue.focusAt(this.currentIndex);
         this.startRafLoop();
@@ -500,6 +526,7 @@ export class SynchronizedAudioPlayer {
 
   pause(): void {
     this.playToken++;
+    this.handlingSentenceEnded = false;
     this.activeAudio.pause();
     this.stopRafLoop();
     this.synthQueue.pauseLookahead();
@@ -546,6 +573,7 @@ export class SynchronizedAudioPlayer {
     const token = ++this.playToken;
 
     this.activeAudio.pause();
+    this.handlingSentenceEnded = false;
     this.stopRafLoop();
     this.currentIndex = clamped;
     this.activeWord = null;
@@ -651,11 +679,12 @@ export class SynchronizedAudioPlayer {
     const audio = this.activeAudio;
     audio.pause();
     audio.src = url;
+    audio.currentTime = 0;
     applyPlaybackRate(audio, this.speed);
-    audio.load();
 
     this.activeClip = clip;
     this.currentIndex = index;
+    this.handlingSentenceEnded = false;
     this.highlighter.setActiveSentence(clip.sentenceId, this.autoScrollEnabled);
     if (this.autoScrollEnabled) {
       this.callbacks.onAutoScrollSentence?.(clip.sentenceId);
@@ -670,15 +699,26 @@ export class SynchronizedAudioPlayer {
       audio.pause();
       return;
     }
+    // Re-assert playbackRate after play() resolves so Chromium never silently resets
+    // rate to 1.0x when metadata finishes loading on a freshly assigned blob URL.
+    applyPlaybackRate(audio, this.speed);
 
+    this.lastPlayAdvanceTs = performance.now();
+    this.lastPlayAdvanceTime = audio.currentTime;
+    this.stalledNudgeCount = 0;
     this.status = 'playing';
     this.startRafLoop();
     this.emitState();
   }
 
   private async handleSentenceEnded(): Promise<void> {
+    if (this.handlingSentenceEnded) return;
+    this.handlingSentenceEnded = true;
+    const token = this.playToken;
+
     const nextIndex = this.currentIndex + 1;
     if (nextIndex >= this.queue.length) {
+      this.handlingSentenceEnded = false;
       this.stopRafLoop();
       this.highlighter.setActiveWord(this.activeClip?.sentenceId ?? '', null);
       this.status = 'idle';
@@ -687,7 +727,6 @@ export class SynchronizedAudioPlayer {
       return;
     }
 
-    const token = this.playToken;
     const nextItem = this.queue[nextIndex]!;
     const cachedNext = this.synthQueue.getCached(nextItem.sentenceId, nextItem.spokenText);
 
@@ -699,6 +738,7 @@ export class SynchronizedAudioPlayer {
       this.activeClip = cachedNext;
       this.currentIndex = nextIndex;
       this.activeWord = null;
+      this.activeAudio.currentTime = 0;
       applyPlaybackRate(this.activeAudio, this.speed);
       this.highlighter.setActiveSentence(cachedNext.sentenceId, this.autoScrollEnabled);
       if (this.autoScrollEnabled) {
@@ -713,10 +753,16 @@ export class SynchronizedAudioPlayer {
           this.activeAudio.pause();
           return;
         }
+        applyPlaybackRate(this.activeAudio, this.speed);
+        this.handlingSentenceEnded = false;
+        this.lastPlayAdvanceTs = performance.now();
+        this.lastPlayAdvanceTime = this.activeAudio.currentTime;
+        this.stalledNudgeCount = 0;
         this.status = 'playing';
         this.startRafLoop();
         this.emitState();
       } catch (err) {
+        this.handlingSentenceEnded = false;
         this.error = err instanceof Error ? err.message : String(err);
         this.status = 'paused';
         this.emitState();
@@ -754,8 +800,10 @@ export class SynchronizedAudioPlayer {
       if (token !== this.playToken) return;
       this.rebufferReadySec = 0;
       this.rebufferTargetSec = 0;
+      this.handlingSentenceEnded = false;
       await this.startClipOnActive(clip, nextIndex, token);
     } catch (err) {
+      this.handlingSentenceEnded = false;
       if (token !== this.playToken) return;
       this.rebufferReadySec = 0;
       this.rebufferTargetSec = 0;
@@ -773,7 +821,39 @@ export class SynchronizedAudioPlayer {
         return;
       }
 
-      const t = this.activeAudio.currentTime;
+      const audio = this.activeAudio;
+      if (Math.abs(audio.playbackRate - this.speed) > 0.01) {
+        applyPlaybackRate(audio, this.speed);
+      }
+
+      // Watchdog 1: catch missed `ended` events (can happen in Chromium at 2.5x–4.0x rates).
+      const nearEnd =
+        Number.isFinite(audio.duration) &&
+        audio.duration > 0 &&
+        audio.currentTime >= audio.duration - 0.025 &&
+        audio.paused;
+      if (audio.ended || nearEnd) {
+        this.rafId = null;
+        void this.handleSentenceEnded();
+        return;
+      }
+
+      const t = audio.currentTime;
+      if (t !== this.lastPlayAdvanceTime) {
+        this.lastPlayAdvanceTime = t;
+        this.lastPlayAdvanceTs = now;
+        this.stalledNudgeCount = 0;
+      } else if (now - this.lastPlayAdvanceTs > 1600 && this.stalledNudgeCount < 2) {
+        // Watchdog 2: self-heal Chromium audio pipeline hiccup on freshly assigned blob URLs.
+        this.stalledNudgeCount++;
+        this.lastPlayAdvanceTs = now;
+        applyPlaybackRate(audio, this.speed);
+        if (audio.readyState === 0 && audio.src) {
+          audio.load();
+        }
+        void audio.play().catch(() => {});
+      }
+
       const word = findActiveWordAtTime(this.activeClip.words, t);
       this.highlighter.setActiveWord(this.activeClip.sentenceId, word);
 

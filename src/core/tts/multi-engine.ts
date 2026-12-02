@@ -61,9 +61,9 @@ export class MultiTtsEngine implements TtsEngine {
   voices(lang: string): TtsVoiceInfo[] {
     if (lang === 'pt') {
       return [
-        ...(this.rapido ? RAPIDO_PT_VOICES : []),
         ...SUPERTONIC_VOICES,
         ...KOKORO_PT_VOICES,
+        ...(this.rapido ? RAPIDO_PT_VOICES : []),
       ];
     }
     if (lang === 'en') {

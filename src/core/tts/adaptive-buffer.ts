@@ -32,7 +32,8 @@ interface SynthSample {
 }
 
 const MAX_SAMPLES = 8;
-const MIN_CONTINUOUS_WALL_SEC = 22;
+const MIN_CONTINUOUS_WALL_SEC = 14;
+const MAX_REBUFFER_WALL_SEC = 12;
 
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
@@ -88,7 +89,7 @@ export class AdaptiveBufferAdvisor {
   }): AdaptiveBufferPlan {
     const speed = clamp(opts.playbackSpeed || 1.0, 0.5, 4.0);
     const remaining = Math.max(0, opts.remainingAudioSec);
-    const effectiveRtf = this.getEffectiveRtf(opts.fallbackRtf ?? 0.65);
+    const effectiveRtf = this.getEffectiveRtf(opts.fallbackRtf ?? 0.35);
     const generationSpeedX = effectiveRtf > 0 ? 1 / effectiveRtf : 4.0;
     const loadRatio = effectiveRtf * speed;
 
@@ -103,20 +104,22 @@ export class AdaptiveBufferAdvisor {
       rebufferRaw = 10;
     } else if (loadRatio <= 1.0) {
       // Near real-time -> build healthy margin so small variations never cause stalls.
-      prebufferRaw = 20;
-      rebufferRaw = 18;
+      prebufferRaw = 18;
+      rebufferRaw = 14;
     } else {
-      // Consumption exceeds synthesis (e.g. 2.0x–3.0x speed or battery throttling):
-      // accumulate enough 1x audio to sustain >= MIN_CONTINUOUS_WALL_SEC of smooth playback!
+      // Consumption exceeds synthesis (e.g. 3.0x–4.0x speed or slower CPU):
+      // accumulate enough 1x audio to sustain smooth playback, while capping wall-clock
+      // wait to <= ~12s so rebuffering never feels like a freeze!
       const netDrainPerWallSec = Math.max(0.15, speed - generationSpeedX);
-      const needed1x = Math.ceil(MIN_CONTINUOUS_WALL_SEC * netDrainPerWallSec + 8);
-      prebufferRaw = clamp(needed1x, 20, 40);
-      rebufferRaw = clamp(needed1x, 18, 55);
+      const needed1x = Math.ceil(MIN_CONTINUOUS_WALL_SEC * netDrainPerWallSec + 6);
+      const maxByWallWait = Math.max(18, Math.round(MAX_REBUFFER_WALL_SEC * generationSpeedX));
+      prebufferRaw = clamp(needed1x, 18, Math.min(30, maxByWallWait));
+      rebufferRaw = clamp(needed1x, 16, Math.min(30, maxByWallWait));
     }
 
     const prebufferTargetSec = remaining > 0 ? Math.min(prebufferRaw, remaining) : 0;
     const rebufferTargetSec = remaining > 0 ? Math.min(rebufferRaw, remaining) : 0;
-    const rebufferMaxClips = clamp(Math.ceil(rebufferTargetSec / 3.8), 2, 10);
+    const rebufferMaxClips = clamp(Math.ceil(rebufferTargetSec / 4.2), 2, 5);
 
     return {
       effectiveRtf,

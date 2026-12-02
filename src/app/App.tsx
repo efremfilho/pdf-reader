@@ -69,8 +69,10 @@ type ActiveView = 'reader' | 'layout' | 'about';
 type VoicePrepState = 'idle' | 'pending' | 'running' | 'done' | 'skipped';
 
 const PREFS_KEY = 'pdf-reader:prefs';
+const PREFS_VERSION = 2;
 
 interface StoredPrefs {
+  prefsVersion?: number;
   speed?: number;
   voice?: string;
   fontSizePx?: number;
@@ -83,7 +85,17 @@ function loadPrefs(): StoredPrefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (!raw) return {};
-    return JSON.parse(raw) as StoredPrefs;
+    const parsed = JSON.parse(raw) as StoredPrefs;
+    // Upgrade legacy v1 default Rápido PT-BR voice preferences to Supertonic 3 (`F1`)
+    // for rock-solid speaker consistency and ~2.4x faster playback & offline export.
+    if (
+      parsed.prefsVersion !== PREFS_VERSION &&
+      typeof parsed.voice === 'string' &&
+      parsed.voice.startsWith('rapido:')
+    ) {
+      parsed.voice = 'F1';
+    }
+    return parsed;
   } catch {
     return {};
   }
@@ -221,7 +233,15 @@ export function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     document.documentElement.lang = uiLang;
-    savePrefs({ speed, voice, fontSizePx, focusMode, theme, skipOptions });
+    savePrefs({
+      prefsVersion: PREFS_VERSION,
+      speed,
+      voice,
+      fontSizePx,
+      focusMode,
+      theme,
+      skipOptions,
+    });
   }, [focusMode, fontSizePx, skipOptions, speed, theme, uiLang, voice]);
 
   // Automatically keep the screen awake during offline audio exports & active playback.
@@ -348,23 +368,27 @@ export function App() {
     const isHeavy = isRapidoVoice(voice);
     const exportWorkers = isHeavy
       ? navMem !== undefined && navMem < 8
-        ? cores >= 4 && navMem >= 6
-          ? 2
-          : 1
-        : Math.min(3, Math.max(2, Math.floor(cores / 3)))
-      : Math.min(3, Math.max(1, Math.floor(cores / 2)));
+        ? 1
+        : Math.min(2, Math.max(1, Math.floor(cores / 4)))
+      : navMem !== undefined && navMem < 4
+        ? 1
+        : cores >= 6 && (navMem === undefined || navMem >= 8)
+          ? 3
+          : cores >= 4
+            ? 2
+            : 1;
 
     const fallbackSingleRtf = isHeavy
       ? backend === 'webgpu'
-        ? 0.85
-        : 1.15
+        ? 0.9
+        : 1.05
       : isKokoroVoice(voice)
         ? 0.25
-        : 0.45;
+        : 0.42;
     const singleRtf = playerState.measuredSingleWorkerRtf ?? fallbackSingleRtf;
-    const effWorkers = 1 + Math.max(0, exportWorkers - 1) * 0.85;
+    const effWorkers = 1 + Math.max(0, exportWorkers - 1) * 0.88;
     const estGen = (audioSec: number) =>
-      audioSec > 0 ? Math.max(1, Math.round((audioSec * singleRtf * 1.06) / effWorkers)) : 0;
+      audioSec > 0 ? Math.max(1, Math.round((audioSec * singleRtf * 1.05) / effWorkers)) : 0;
 
     return {
       totalPages,
@@ -544,11 +568,12 @@ export function App() {
     }
   }, [doc, speechLang]);
 
-  // Match voice dialect automatically (Portuguese -> Rápido PT-BR Clara; English -> EN voice).
+  // Match voice dialect automatically: Supertonic 3 (`F1`..`M5`) handles both PT-BR
+  // and EN with consistent speaker timbre and fast multi-worker throughput.
   useEffect(() => {
     if (speechLang === 'pt') {
-      if (isKokoroEnVoice(voice) || (!voiceManualRef.current && !isRapidoVoice(voice))) {
-        setVoice('rapido:0');
+      if (isKokoroEnVoice(voice)) {
+        setVoice('F1');
       }
     } else if (speechLang === 'en' && (isRapidoVoice(voice) || isKokoroPtVoice(voice))) {
       setVoice(voiceManualRef.current ? 'kokoro:af_heart' : 'F1');
@@ -575,7 +600,7 @@ export function App() {
     if (prewarmedSourceIdRef.current === source.id) return;
     // Wait for language/voice auto-selection to align so we warm the exact target engine.
     if (!speechLangManualRef.current && doc.language !== speechLang) return;
-    if (speechLang === 'pt' && !voiceManualRef.current && !isRapidoVoice(voice)) return;
+    if (speechLang === 'pt' && isKokoroEnVoice(voice)) return;
     if (speechLang === 'en' && (isRapidoVoice(voice) || isKokoroPtVoice(voice))) return;
 
     const capturedSourceId = source.id;
@@ -1125,36 +1150,41 @@ export function App() {
     player.pause();
     const encoder = createAudioExportWorkerClient();
 
-    // Spawn a memory-aware ephemeral WASM worker pool so multi-core devices synthesize
-    // batches in parallel without pthread spinlocks or COOP/COEP headers.
+    // Use a dedicated ephemeral WASM export worker pool isolated from the live playback
+    // engine so export and playback NEVER cancel or deadlock each other, while reading
+    // cached model weights from Browser Cache Storage with 0 extra network bytes.
     const uncachedCount = targetQueue.reduce(
       (acc, q) => acc + (player.getCachedClip(q.sentenceId, q.spokenText) ? 0 : 1),
       0,
     );
     const navMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
     const cores = navigator.hardwareConcurrency || 4;
-    const primaryConcurrency = player.getEngine().getConcurrency?.(voice) ?? 1;
     const isHeavyModel = isRapidoVoice(voice);
-    const totalTargetWorkers = isHeavyModel
+    const targetPoolSize = isHeavyModel
       ? navMem !== undefined && navMem < 8
-        ? primaryConcurrency
-        : Math.min(3, Math.max(primaryConcurrency, Math.floor(cores / 3)))
+        ? 1
+        : Math.min(2, Math.max(1, Math.floor(cores / 4)))
       : navMem !== undefined && navMem < 4
         ? 1
-        : navMem !== undefined && navMem < 8
-          ? 2
-          : Math.min(4, Math.max(2, Math.floor(cores / 2)));
-    const maxPoolHelpers = Math.max(0, totalTargetWorkers - primaryConcurrency);
-    const helperCount = Math.min(maxPoolHelpers, Math.max(0, Math.floor((uncachedCount - 1) / 2)));
+        : cores >= 6 && (navMem === undefined || navMem >= 8)
+          ? 3
+          : cores >= 4
+            ? 2
+            : 1;
+    const actualPoolSize =
+      uncachedCount <= 1 ? 1 : Math.min(targetPoolSize, Math.max(1, Math.ceil(uncachedCount / 2)));
+
+    const createExportEngine = (): TtsEngine =>
+      isRapidoVoice(voice)
+        ? new RapidoTtsEngine(() => createRapidoWorkerClient(), 'wasm', 1)
+        : isKokoroVoice(voice)
+          ? new KokoroTtsEngine(() => createKokoroWorkerClient(), 'wasm')
+          : new SupertonicTtsEngine(() => createSupertonicWorkerClient(), 'wasm', 1);
+
+    const exportPrimary = createExportEngine();
     const extraEngines: TtsEngine[] = [];
-    for (let i = 0; i < helperCount; i++) {
-      extraEngines.push(
-        isRapidoVoice(voice)
-          ? new RapidoTtsEngine(() => createRapidoWorkerClient(), 'wasm', 1)
-          : isKokoroVoice(voice)
-            ? new KokoroTtsEngine(() => createKokoroWorkerClient(), 'wasm')
-            : new SupertonicTtsEngine(() => createSupertonicWorkerClient(), 'wasm'),
-      );
+    for (let i = 1; i < actualPoolSize; i++) {
+      extraEngines.push(createExportEngine());
     }
 
     try {
@@ -1162,10 +1192,12 @@ export function App() {
         queue: targetQueue,
         lang: speechLang,
         voice,
-        engine: player.getEngine(),
+        engine: exportPrimary,
         extraEngines,
         encoder,
         getCachedClip: (id, text) => player.getCachedClip(id, text),
+        batchMaxChars: isRapidoVoice(voice) ? 165 : isKokoroVoice(voice) ? 170 : 230,
+        isPlaybackActive: () => playerRef.current?.isPlayingOrBuffering() ?? false,
         preferMp3: true,
         signal: controller.signal,
         onProgress: (p) => {
@@ -1190,6 +1222,7 @@ export function App() {
         setErrorMessage(err instanceof Error ? err.message : String(err));
       }
     } finally {
+      exportPrimary.dispose();
       for (const h of extraEngines) {
         h.dispose();
       }
@@ -1803,7 +1836,7 @@ export function App() {
               playerState.status === 'buffering' ||
               playerState.status === 'paused')
           }
-          suppressBusyStatus={Boolean(exportProgress || showRuntimeVoiceBanner)}
+          suppressBusyStatus={showRuntimeVoiceBanner}
           messages={t}
           onTogglePlay={handleTogglePlay}
           onPrev={handlePrevSentence}

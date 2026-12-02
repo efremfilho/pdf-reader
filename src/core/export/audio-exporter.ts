@@ -64,6 +64,8 @@ export interface ExportAudioOptions {
   preferMp3?: boolean;
   /** Max characters to group into a single uncached TTS synthesis pass (0 disables batching). */
   batchMaxChars?: number;
+  /** Optional predicate; when true, secondary export workers yield CPU to active playback. */
+  isPlaybackActive?: () => boolean;
   signal?: AbortSignal;
   onProgress?: (progress: AudioExportProgress) => void;
 }
@@ -154,6 +156,7 @@ export async function exportReadingQueueAudio(
     encoder,
     getCachedClip,
     batchMaxChars = 170,
+    isPlaybackActive,
     signal,
     onProgress,
   } = opts;
@@ -194,21 +197,6 @@ export async function exportReadingQueueAudio(
     });
   }, voice);
 
-  // Warm any helper pool workers in parallel from Browser Cache Storage (0 network bytes).
-  const activeEngines: TtsEngine[] = [engine];
-  if (extraEngines.length > 0) {
-    await Promise.all(
-      extraEngines.map(async (helper) => {
-        try {
-          await helper.load(undefined, voice);
-          activeEngines.push(helper);
-        } catch {
-          // If a helper worker fails to init, continue cleanly with the primary engine.
-        }
-      }),
-    );
-  }
-
   checkAbort();
 
   const firstCached = getCachedClip?.(queue[0]!.sentenceId, queue[0]!.spokenText);
@@ -218,8 +206,10 @@ export async function exportReadingQueueAudio(
     SUPERTONIC_MODEL.sampleRate;
 
   const batches = buildExportBatches(queue, getCachedClip, batchMaxChars);
-  // Keep synthesized Int16 buffers indexed by batch so WAV fallback never re-runs TTS!
+  // Keep only un-encoded Int16 chunks (or chunk 0 until MP3 encoding is verified healthy)
+  // so multi-hour offline exports stay bounded at a few MB of RAM instead of >1 GB.
   const synthesizedInt16ByBatch = new Map<number, Int16Array>();
+  let mp3VerifiedHealthy = false;
   let ttsFailedFatal = false;
 
   const runPass = async (preferMp3: boolean): Promise<AudioExportResult> => {
@@ -255,6 +245,13 @@ export async function exportReadingQueueAudio(
         encodeChain = encodeChain.then(async () => {
           checkAbort();
           const ack = await encoder.pushChunk(pcm, batch.pauseAfterMs);
+          if (activeFormat === 'mp3') {
+            mp3VerifiedHealthy = true;
+          }
+          // Release raw PCM immediately after encoding to prevent RAM bloat on long PDFs.
+          if (mp3VerifiedHealthy || activeFormat === 'wav') {
+            synthesizedInt16ByBatch.delete(idx);
+          }
           accumulatedDurationSec = ack.totalDurationSec;
 
           const doneSentences = batch.endIndexInclusive + 1;
@@ -280,9 +277,15 @@ export async function exportReadingQueueAudio(
       }
     };
 
-    const runWorkerSlot = async (workerEngine: TtsEngine) => {
+    const runWorkerSlot = async (workerEngine: TtsEngine, slotIdx: number) => {
       while (!fatalSynthErr) {
         checkAbort();
+        // When live playback is active, secondary export workers yield politely so
+        // listening never stutters; full parallel pool resumes immediately on pause.
+        if (slotIdx > 0 && isPlaybackActive?.()) {
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
         const bIdx = nextBatchCursor++;
         if (bIdx >= batches.length) return;
         const batch = batches[bIdx]!;
@@ -301,7 +304,9 @@ export async function exportReadingQueueAudio(
               checkAbort();
               pcmInt16 = float32ToInt16(synthesized.pcm);
             }
-            synthesizedInt16ByBatch.set(bIdx, pcmInt16);
+            if (!mp3VerifiedHealthy && activeFormat === 'mp3') {
+              synthesizedInt16ByBatch.set(bIdx, pcmInt16);
+            }
           }
 
           readyChunks.set(bIdx, pcmInt16);
@@ -314,17 +319,36 @@ export async function exportReadingQueueAudio(
       }
     };
 
-    const workerSlots: TtsEngine[] = [];
-    for (const w of activeEngines) {
-      const cap = Math.max(1, w.getConcurrency?.(voice) ?? 1);
-      for (let s = 0; s < cap; s++) {
-        workerSlots.push(w);
-      }
+    // Start encoding immediately on primary engine; warm extra pool helpers lazily
+    // in parallel from Cache Storage so startup never stalls waiting on N cold workers!
+    const primaryCap = Math.max(1, engine.getConcurrency?.(voice) ?? 1);
+    const slotPromises: Array<Promise<void>> = [];
+    for (let s = 0; s < Math.min(primaryCap, batches.length); s++) {
+      slotPromises.push(runWorkerSlot(engine, s));
     }
-    const slotCount = Math.min(workerSlots.length, batches.length);
-    await Promise.all(
-      workerSlots.slice(0, slotCount).map((w) => runWorkerSlot(w)),
-    );
+    const maxHelpers = Math.min(extraEngines.length, Math.max(0, batches.length - primaryCap));
+    for (let hIdx = 0; hIdx < maxHelpers; hIdx++) {
+      const helper = extraEngines[hIdx]!;
+      const slotIdx = primaryCap + hIdx;
+      slotPromises.push(
+        (async () => {
+          try {
+            if (hIdx > 0) {
+              // Stagger 2nd+ helper slightly so ONNX compilation doesn't spike RAM/CPU.
+              await new Promise((r) => setTimeout(r, 1200 * hIdx));
+            }
+            if (signal?.aborted || fatalSynthErr || nextBatchCursor >= batches.length) return;
+            await helper.load(undefined, voice);
+            if (signal?.aborted || fatalSynthErr || nextBatchCursor >= batches.length) return;
+            await runWorkerSlot(helper, slotIdx);
+          } catch {
+            // If a helper fails to initialize, primary finishes the export cleanly.
+          }
+        })(),
+      );
+    }
+
+    await Promise.all(slotPromises);
 
     if (fatalSynthErr) {
       throw fatalSynthErr;

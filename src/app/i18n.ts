@@ -147,9 +147,9 @@ const MESSAGES = {
     loadingVlmStatus: 'Loading visual summary model (Qwen3.5-0.8B)…',
     // Stage 5 polish & Kokoro EN + PT-BR
     readingProgressAria: 'Reading progress',
-    voiceGroupRapidoPt: 'Rápido PT-BR (Brazil · 48 kHz studio)',
-    voiceGroupSupertonic: 'Supertonic 3 (EN)',
-    voiceGroupSupertonicPt: 'Supertonic 3 (PT — European accent)',
+    voiceGroupRapidoPt: 'Rápido PT-BR (Beta · 48 kHz)',
+    voiceGroupSupertonic: 'Supertonic 3 (EN · fast & stable)',
+    voiceGroupSupertonicPt: 'Supertonic 3 (PT-BR · fast & stable)',
     voiceGroupKokoro: 'Kokoro 82M (EN · word timestamps)',
     voiceGroupKokoroPt: 'Kokoro 82M (PT-BR compact · 82 MB)',
     preparingAudio: 'Preparing audio for instant playback…',
@@ -202,7 +202,7 @@ const MESSAGES = {
     tooltipSpeed:
       'Adjust playback speed live from 0.5× to 4.0× while preserving natural voice pitch — zero re-synthesis delay.',
     tooltipVoice:
-      'Choose language and neural voice. Rápido PT-BR delivers studio 48 kHz Brazilian Portuguese across 4 voices (Clara, Marina, Bruno, Lucas) with zero extra download between them; Supertonic 3 and Kokoro 82M cover English and extra voices.',
+      'Choose language and neural voice. Supertonic 3 delivers consistent, fast Brazilian Portuguese and English across 10 voices (Sofia–Pedro, F1–M5) with zero extra download between them; Kokoro 82M and Rápido PT-BR (Beta) are also available.',
     tooltipSkip:
       'Filter out footnotes, academic citations [1, 2], raw URLs, formulas, or choose how tables and figures are read aloud.',
     // About page
@@ -237,8 +237,8 @@ const MESSAGES = {
       'about-voices': {
         title: 'Neural Voices & Languages',
         body: [
-          'Rápido PT-BR (Apache-2.0, ~211 MB cached once) is the default engine for Brazilian Portuguese, trained from scratch for authentic pt-BR pronunciation at 48 kHz with native word-level timestamps. All 4 voices (Clara, Marina, Bruno, Lucas) share the same cached model so switching between them requires zero extra download.',
-          'Supertonic 3 (Open RAIL-M, ~200–207 MB) is the default for English and supports 31 languages (F1–F5, M1–M5). Kokoro 82M (Apache-2.0, ~86 MB WASM) is also available as a lightweight alternative for English (Heart, Bella, Sarah, Adam, Michael, Emma, George) and compact Portuguese.',
+          'Supertonic 3 (Open RAIL-M, ~200–207 MB cached once) is the default engine for both Brazilian Portuguese and English. Its 10 voices (F1–F5 female, M1–M5 male) share a single model for rock-solid speaker consistency, natural pronunciation of mixed Portuguese/English terms, and multi-worker speed that keeps up with 3.0× playback and fast offline MP3 export.',
+          'Kokoro 82M (Apache-2.0, ~86 MB WASM) is available as an ultra-lightweight alternative with native word timestamps for English and Portuguese, and Rápido PT-BR (Apache-2.0, 48 kHz) remains selectable under Beta voices.',
         ],
       },
       'about-playback': {
@@ -398,9 +398,9 @@ const MESSAGES = {
     loadingVlmStatus: 'Carregando modelo visual (Qwen3.5-0.8B)…',
     // Stage 5 polish & Kokoro EN + PT-BR
     readingProgressAria: 'Progresso da leitura',
-    voiceGroupRapidoPt: 'Rápido PT-BR (Brasil · 48 kHz estúdio)',
-    voiceGroupSupertonic: 'Supertonic 3 (EN)',
-    voiceGroupSupertonicPt: 'Supertonic 3 (PT — sotaque de Portugal)',
+    voiceGroupRapidoPt: 'Rápido PT-BR (Beta · 48 kHz)',
+    voiceGroupSupertonic: 'Supertonic 3 (EN · rápido e estável)',
+    voiceGroupSupertonicPt: 'Supertonic 3 (PT-BR · rápido e estável)',
     voiceGroupKokoro: 'Kokoro 82M (EN · timestamps por palavra)',
     voiceGroupKokoroPt: 'Kokoro 82M (PT-BR compacto · 82 MB)',
     preparingAudio: 'Preparando áudio para tocar na hora…',
@@ -453,7 +453,7 @@ const MESSAGES = {
     tooltipSpeed:
       'Mude a velocidade ao vivo entre 0,5× e 4,0× preservando o tom natural da voz, sem precisar gerar o áudio novamente.',
     tooltipVoice:
-      'Escolha o idioma e a voz neural. O Rápido PT-BR traz 4 vozes brasileiras naturais em 48 kHz (Clara, Marina, Bruno e Lucas) sem baixar nada extra ao trocar entre elas; Supertonic 3 e Kokoro 82M atendem Inglês e vozes extras.',
+      'Escolha o idioma e a voz neural. O Supertonic 3 entrega Português do Brasil e Inglês rápidos e estáveis em 10 vozes (Sofia a Pedro, F1–M5) sem baixar nada extra ao trocar entre elas; Kokoro 82M e Rápido PT-BR (Beta) também ficam disponíveis.',
     tooltipSkip:
       'Pule notas de rodapé, citações [1, 2], URLs ou fórmulas, e escolha como tabelas e figuras devem ser lidas.',
     // About page
@@ -488,8 +488,8 @@ const MESSAGES = {
       'about-voices': {
         title: 'Vozes Neurais e Idiomas',
         body: [
-          'O Rápido PT-BR (Apache-2.0, ~211 MB salvos no cache uma única vez) é o motor padrão para Português do Brasil, treinado do zero para pronúncia brasileira autêntica em 48 kHz com destaque exato palavra por palavra. Todas as 4 vozes (Clara, Marina, Bruno e Lucas) usam o mesmo modelo em cache — trocar entre elas é instantâneo e não baixa nada novo.',
-          'O Supertonic 3 (Open RAIL-M, ~200–207 MB) é o padrão para Inglês e suporta 31 idiomas (F1–F5, M1–M5). O Kokoro 82M (Apache-2.0, ~86 MB WASM) também fica disponível como alternativa leve para Inglês (Heart, Bella, Sarah, Adam, Michael, Emma, George) e Português compacto.',
+          'O Supertonic 3 (Open RAIL-M, ~200–207 MB salvos no cache uma única vez) é o motor padrão para Português do Brasil e Inglês. Suas 10 vozes (F1–F5 femininas e M1–M5 masculinas) compartilham o mesmo modelo em cache — com timbre 100% consistente entre frases, ótima pronúncia em textos técnicos mistos e velocidade multi-worker que acompanha até 3,0× e acelera a exportação offline em MP3.',
+          'O Kokoro 82M (Apache-2.0, ~86 MB WASM) fica disponível como alternativa ultraleve com destaque nativo palavra por palavra para Inglês e Português, e o Rápido PT-BR (Apache-2.0, 48 kHz) permanece selecionável na seção Beta.',
         ],
       },
       'about-playback': {
