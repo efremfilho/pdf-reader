@@ -1,8 +1,6 @@
 import { useEffect } from 'react';
 import { formatDurationHuman } from '../../core/tts/adaptive-buffer.ts';
-import { KOKORO_EN_VOICES, KOKORO_PT_VOICES } from '../../core/tts/kokoro-engine.ts';
 import { RAPIDO_PT_VOICES } from '../../core/tts/rapido-engine.ts';
-import { SUPERTONIC_VOICES } from '../../core/tts/supertonic-engine.ts';
 import type { ExecutionBackend, LayoutAnalyzerMode } from '../../core/types.ts';
 import type { VisualSummarizerId } from '../../core/visual/types.ts';
 import type { AboutSectionId, UiLang, UiMessages } from '../i18n.ts';
@@ -11,7 +9,6 @@ import { InfoTooltip } from './InfoTooltip.tsx';
 type ActiveView = 'reader' | 'layout' | 'about';
 
 export type AudioExportScope = 'all' | 'page' | 'next-10' | 'from-current';
-export type SpeechLangPreference = 'auto' | 'pt' | 'en';
 
 export interface ExportScopeSummary {
   totalPages: number;
@@ -35,6 +32,7 @@ interface SidebarDrawerProps {
   open: boolean;
   onClose: () => void;
   hasDocument: boolean;
+  isPdf: boolean;
   isDocumentReady: boolean;
   isScannedDoc: boolean;
   isExportingAudio: boolean;
@@ -47,9 +45,6 @@ interface SidebarDrawerProps {
   backend: ExecutionBackend;
   fontSizePx: number;
   voice: string;
-  speechLang: 'pt' | 'en';
-  speechLangMode: SpeechLangPreference;
-  detectedDocLang: 'pt' | 'en';
   theme: 'light' | 'dark';
   uiLang: UiLang;
   activeSummarizerId: VisualSummarizerId;
@@ -67,7 +62,6 @@ interface SidebarDrawerProps {
   onBackendChange: (backend: ExecutionBackend) => void;
   onFontSizeChange: (size: number) => void;
   onVoiceChange: (voice: string) => void;
-  onSpeechLangModeChange: (mode: SpeechLangPreference) => void;
   onThemeChange: (theme: 'light' | 'dark') => void;
   onUiLangChange: (lang: UiLang) => void;
   onToggleVlmOptIn: () => void;
@@ -78,6 +72,7 @@ export function SidebarDrawer({
   open,
   onClose,
   hasDocument,
+  isPdf,
   isDocumentReady,
   isScannedDoc,
   isExportingAudio,
@@ -90,9 +85,6 @@ export function SidebarDrawer({
   backend,
   fontSizePx,
   voice,
-  speechLang,
-  speechLangMode,
-  detectedDocLang,
   theme,
   uiLang,
   activeSummarizerId,
@@ -110,7 +102,6 @@ export function SidebarDrawer({
   onBackendChange,
   onFontSizeChange,
   onVoiceChange,
-  onSpeechLangModeChange,
   onThemeChange,
   onUiLangChange,
   onToggleVlmOptIn,
@@ -195,7 +186,7 @@ export function SidebarDrawer({
                   aria-selected={view === 'layout'}
                   className={view === 'layout' ? 'seg-active' : ''}
                   data-testid="tab-layout"
-                  disabled={docActionsDisabled}
+                  disabled={docActionsDisabled || !isPdf}
                   onClick={() => {
                     onSelectView('layout');
                     onClose();
@@ -386,24 +377,6 @@ export function SidebarDrawer({
               </div>
 
               <div className="drawer-field">
-                <label className="drawer-field-label" htmlFor="drawer-speech-lang-select">
-                  <span>{messages.speechLangLabel}</span>
-                </label>
-                <select
-                  id="drawer-speech-lang-select"
-                  data-testid="speech-lang-select"
-                  value={speechLangMode}
-                  onChange={(e) =>
-                    onSpeechLangModeChange(e.target.value as SpeechLangPreference)
-                  }
-                >
-                  <option value="auto">{messages.speechLangAuto(detectedDocLang)}</option>
-                  <option value="pt">{messages.speechLangPt}</option>
-                  <option value="en">{messages.speechLangEn}</option>
-                </select>
-              </div>
-
-              <div className="drawer-field">
                 <label className="drawer-field-label" htmlFor="drawer-voice-select">
                   <span>{messages.voiceLabel}</span>
                 </label>
@@ -413,48 +386,9 @@ export function SidebarDrawer({
                   value={voice}
                   onChange={(e) => onVoiceChange(e.target.value)}
                 >
-                  {speechLang === 'pt' ? (
-                    <>
-                      <optgroup label={messages.voiceGroupSupertonicPt}>
-                        {SUPERTONIC_VOICES.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.label}
-                          </option>
-                        ))}
-                      </optgroup>
-                      <optgroup label={messages.voiceGroupKokoroPt}>
-                        {KOKORO_PT_VOICES.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.label}
-                          </option>
-                        ))}
-                      </optgroup>
-                      <optgroup label={messages.voiceGroupRapidoPt}>
-                        {RAPIDO_PT_VOICES.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.label}
-                          </option>
-                        ))}
-                      </optgroup>
-                    </>
-                  ) : (
-                    <>
-                      <optgroup label={messages.voiceGroupSupertonic}>
-                        {SUPERTONIC_VOICES.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.label}
-                          </option>
-                        ))}
-                      </optgroup>
-                      <optgroup label={messages.voiceGroupKokoro}>
-                        {KOKORO_EN_VOICES.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.label}
-                          </option>
-                        ))}
-                      </optgroup>
-                    </>
-                  )}
+                  {RAPIDO_PT_VOICES.map((v) => (
+                    <option key={v.id} value={v.id}>{v.label}</option>
+                  ))}
                 </select>
               </div>
             </section>
@@ -481,7 +415,7 @@ export function SidebarDrawer({
                 <select
                   id="drawer-analyzer-select"
                   data-testid="analyzer-select"
-                  disabled={hasDocument && !isDocumentReady}
+                  disabled={!isPdf || (hasDocument && !isDocumentReady)}
                   value={analyzerMode}
                   onChange={(e) => onAnalyzerChange(e.target.value as LayoutAnalyzerMode)}
                 >

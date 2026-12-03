@@ -18,8 +18,8 @@ describe('AdaptiveBufferAdvisor & DownloadSpeedTracker', () => {
     expect(plan.hasMeasurements).toBe(true);
     expect(plan.effectiveRtf).toBeCloseTo(0.4875, 2);
     expect(plan.loadRatio).toBeLessThan(0.55);
-    expect(plan.rebufferTargetSec).toBe(10);
-    expect(plan.prebufferTargetSec).toBe(14);
+    expect(plan.rebufferTargetSec).toBe(3);
+    expect(plan.prebufferTargetSec).toBe(4);
   });
 
   it('scales rebuffer cushion up when user increases speed past device generation rate', () => {
@@ -109,7 +109,7 @@ describe('AdaptiveBufferAdvisor & DownloadSpeedTracker', () => {
         metrics.push({ synthMs, durationSec, concurrency });
       },
     });
-    sq.setQueue(items, 'pt', 'rapido:0');
+    sq.setQueue(items, 'pt', 'rapido:1');
 
     const progressSteps: number[] = [];
     const firstClip = await sq.waitForBufferCushion(1, 14, 5, (ready) => {

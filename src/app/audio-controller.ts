@@ -93,10 +93,11 @@ export class SynchronizedAudioPlayer {
 
   private queue: ReadingQueueItem[] = [];
   private lang = 'en';
-  private voice = 'F1';
+  private voice = 'rapido:1';
   private speed = 1.0;
   private status: PlaybackStatus = 'idle';
   private currentIndex = 0;
+  private resumeOffsetSec = 0;
   private activeClip: SynthesizedClip | null = null;
   private activeWord: string | null = null;
   private playToken = 0;
@@ -198,7 +199,7 @@ export class SynchronizedAudioPlayer {
     this.gestureUnlocked = true;
     try {
       if (!this.unlockBlobUrl) {
-        // 100 ms of 24 kHz silence (matches Kokoro sample rate and stays strictly blob: CSP-safe).
+        // 100 ms of 24 kHz silence (local blob for the initial playback gesture).
         const silentWav = encodeMonoWav(new Float32Array(2400), 24_000);
         this.unlockBlobUrl = URL.createObjectURL(new Blob([silentWav], { type: 'audio/wav' }));
       }
@@ -253,6 +254,39 @@ export class SynchronizedAudioPlayer {
     return total;
   }
 
+  private initialBufferTarget(index: number): number {
+    const plan = this.bufferAdvisor.computePlan({
+      playbackSpeed: this.speed,
+      remainingAudioSec: this.computeRemaining1xSec(index),
+    });
+    // A short title and heading may both finish playing before a worker can
+    // synthesize the following paragraph, even when aggregate throughput is high.
+    const nextItems = this.queue.slice(index + 1, index + 4);
+    const longestSec = Math.max(0, ...nextItems.map(item => item.estimatedDurationSec));
+    const sentenceRunway = longestSec * this.bufferAdvisor.getSingleWorkerRtf() * this.speed;
+    return Math.max(plan.prebufferTargetSec, Math.min(30, sentenceRunway));
+  }
+
+  private async bufferForPlayback(index: number, targetSec: number, maxClips: number, token: number) {
+    try {
+      return await this.synthQueue.waitForBufferCushion(
+        index, targetSec, maxClips,
+        (ready, target) => {
+          if (token !== this.playToken) return;
+          this.rebufferReadySec = ready;
+          this.rebufferTargetSec = target;
+          this.emitState();
+        },
+        () => token !== this.playToken,
+      );
+    } finally {
+      if (token === this.playToken) {
+        this.rebufferReadySec = 0;
+        this.rebufferTargetSec = 0;
+      }
+    }
+  }
+
   private formatDownloadProgress(engineLabel: string, loadedBytes: number, totalBytes: number): {
     percent: number;
     text: string;
@@ -295,13 +329,18 @@ export class SynchronizedAudioPlayer {
    * Restores a saved reading cursor position without auto-playing, highlighting
    * and scrolling smoothly to the restored sentence.
    */
-  restoreIndex(index: number): void {
+  getPosition() {
+    return { sentenceIndex: this.currentIndex, offsetSec: this.activeClip ? this.activeAudio.currentTime : this.resumeOffsetSec };
+  }
+
+  restoreIndex(index: number, offsetSec = 0, scrollToSentence = true): void {
     if (this.queue.length === 0) return;
     const clamped = Math.max(0, Math.min(this.queue.length - 1, index));
     this.currentIndex = clamped;
+    this.resumeOffsetSec = offsetSec;
     const item = this.queue[clamped];
     if (item) {
-      this.highlighter.setActiveSentence(item.sentenceId, true);
+      this.highlighter.setActiveSentence(item.sentenceId, scrollToSentence);
       this.callbacks.onAutoScrollSentence?.(item.sentenceId);
     }
     if (this.engine.isLoaded?.(this.voice) && this.status === 'idle') {
@@ -311,11 +350,12 @@ export class SynchronizedAudioPlayer {
   }
 
   setQueue(queue: ReadingQueueItem[], lang: string, voice: string): void {
+    if (this.queue === queue && lang === this.lang && voice === this.voice) return;
     const prevItem = this.queue[this.currentIndex];
     const prevSentenceId = prevItem?.sentenceId ?? null;
     const prevSpokenText = prevItem?.spokenText ?? null;
     const voiceOrLangChanged = lang !== this.lang || voice !== this.voice;
-    const wasPlaying = this.status === 'playing' || this.status === 'buffering';
+    const wasPlaying = this.isPlayingOrBuffering();
 
     this.queue = queue;
     this.lang = lang;
@@ -342,7 +382,9 @@ export class SynchronizedAudioPlayer {
       this.currentIndex = 0;
     }
 
-    if (voiceOrLangChanged) {
+    const speechChanged = prevItem && prevSpokenText !== queue[this.currentIndex]?.spokenText;
+    if (voiceOrLangChanged || speechChanged) {
+      this.resumeOffsetSec = 0;
       this.playToken++;
       this.handlingSentenceEnded = false;
       this.stopRafLoop();
@@ -367,7 +409,7 @@ export class SynchronizedAudioPlayer {
       this.status = 'idle';
       this.emitState();
       // If the newly selected voice shares an already-loaded engine (e.g. switching
-      // between Supertonic 3 voices F1–M5), start prebuffering immediately!
+      // between Marina and Bruno), start prebuffering immediately!
       if (this.engine.isLoaded?.(voice)) {
         this.synthQueue.startInitialPrebuffer(this.currentIndex);
       }
@@ -418,9 +460,11 @@ export class SynchronizedAudioPlayer {
       !this.activeAudio.ended
     ) {
       this.error = null;
+      const token = ++this.playToken;
       applyPlaybackRate(this.activeAudio, this.speed);
       try {
         await this.activeAudio.play();
+        if (token !== this.playToken) return;
         applyPlaybackRate(this.activeAudio, this.speed);
         this.handlingSentenceEnded = false;
         this.lastPlayAdvanceTs = performance.now();
@@ -431,6 +475,7 @@ export class SynchronizedAudioPlayer {
         this.startRafLoop();
         this.emitState();
       } catch (err) {
+        if (token !== this.playToken) return;
         this.error = err instanceof Error ? err.message : String(err);
         this.status = 'paused';
         this.emitState();
@@ -438,7 +483,7 @@ export class SynchronizedAudioPlayer {
       return;
     }
 
-    await this.playFromIndex(this.currentIndex);
+    await this.playFromIndex(this.currentIndex, this.resumeOffsetSec);
   }
 
   /**
@@ -473,7 +518,7 @@ export class SynchronizedAudioPlayer {
 
     try {
       if (!engineLoaded) {
-        const engineLabel = this.engine.displayNameForVoice?.(targetVoice) ?? 'Supertonic 3';
+        const engineLabel = this.engine.displayNameForVoice?.(targetVoice) ?? 'Rápido PT-BR';
         this.downloadTracker.reset();
         await this.engine.load((p: ProgressPayload) => {
           if (token !== this.playToken) return;
@@ -498,34 +543,29 @@ export class SynchronizedAudioPlayer {
       }
 
       if (token !== this.playToken) return;
-      // Adaptive upfront audio buffer: prepares enough real speech for the active speed
-      // & device speed (up to 6–8 clips or >= 18s) so Play starts immediately without stuttering.
-      const plan = this.bufferAdvisor.computePlan({
-        playbackSpeed: this.speed,
-        remainingAudioSec: this.computeRemaining1xSec(targetIdx),
-      });
-      const targetSec = Math.max(18, plan.prebufferTargetSec);
-      const maxClips = Math.max(6, Math.min(8, plan.rebufferMaxClips));
+      // Measure the selected voice on this device before deciding how long to wait.
       this.prebufferCurrent = 0;
-      this.prebufferTotal = Math.min(maxClips, Math.max(1, this.queue.length - targetIdx));
+      this.prebufferTotal = 1;
+      this.synthQueue.startInitialPrebuffer(targetIdx);
       this.emitState();
-
-      const firstClip = await this.synthQueue.prebufferRange(
-        targetIdx,
-        maxClips,
-        targetSec,
-        (doneCount, plannedCount) => {
-          if (token !== this.playToken) return;
-          this.prebufferCurrent = doneCount;
-          this.prebufferTotal = plannedCount;
-          this.emitState();
-        },
-        () => token !== this.playToken,
-      );
+      const firstClip = await this.synthQueue.ensureAt(targetIdx);
       if (token !== this.playToken) return;
-      if (firstClip) {
-        this.getOrCreateBlobUrl(firstClip);
+      const targetSec = this.initialBufferTarget(targetIdx);
+      this.prebufferCurrent = 1;
+      if (firstClip.durationSec < targetSec) {
+        await this.synthQueue.prebufferRange(
+          targetIdx, 6, targetSec,
+          (doneCount, plannedCount) => {
+            if (token !== this.playToken) return;
+            this.prebufferCurrent = doneCount;
+            this.prebufferTotal = plannedCount;
+            this.emitState();
+          },
+          () => token !== this.playToken,
+        );
+        if (token !== this.playToken) return;
       }
+      this.getOrCreateBlobUrl(firstClip);
       // Continue gently buffering up to 45s in the background now that PDF scanning is done!
       this.synthQueue.startInitialPrebuffer(targetIdx);
       this.status = 'idle';
@@ -585,7 +625,7 @@ export class SynchronizedAudioPlayer {
     await this.playFromIndex(Math.max(0, this.currentIndex - 1));
   }
 
-  async playFromIndex(index: number): Promise<void> {
+  async playFromIndex(index: number, offsetSec = 0): Promise<void> {
     if (this.queue.length === 0) return;
     this.unlockAudioElementsSync();
     const clamped = Math.max(0, Math.min(this.queue.length - 1, index));
@@ -595,6 +635,8 @@ export class SynchronizedAudioPlayer {
     this.handlingSentenceEnded = false;
     this.stopRafLoop();
     this.currentIndex = clamped;
+    this.resumeOffsetSec = offsetSec;
+    this.activeClip = null;
     this.activeWord = null;
     this.error = null;
     this.rebufferReadySec = 0;
@@ -610,7 +652,7 @@ export class SynchronizedAudioPlayer {
 
     const engineLoaded = this.engine.isLoaded ? this.engine.isLoaded(this.voice) : this.modelLoaded;
     if (!engineLoaded) {
-      const engineLabel = this.engine.displayNameForVoice?.(this.voice) ?? 'Supertonic 3';
+      const engineLabel = this.engine.displayNameForVoice?.(this.voice) ?? 'Rápido PT-BR';
       this.downloadTracker.reset();
       this.status = 'loading-model';
       this.emitState();
@@ -630,6 +672,7 @@ export class SynchronizedAudioPlayer {
           }
           this.emitState();
         }, this.voice);
+        if (token !== this.playToken) return;
         this.modelLoaded = true;
         this.modelProgressText = null;
         this.modelDownloadPercent = null;
@@ -655,6 +698,13 @@ export class SynchronizedAudioPlayer {
       this.synthQueue.focusAt(clamped);
       const clip = await this.synthQueue.ensureAt(clamped);
       if (token !== this.playToken) return;
+      if (!engineLoaded) {
+        const targetSec = this.initialBufferTarget(clamped);
+        if (clip.durationSec < targetSec) {
+          await this.bufferForPlayback(clamped, targetSec, 6, token);
+          if (token !== this.playToken) return;
+        }
+      }
       await this.startClipOnActive(clip, clamped, token);
     } catch (err) {
       if (token !== this.playToken) return;
@@ -698,7 +748,8 @@ export class SynchronizedAudioPlayer {
     const audio = this.activeAudio;
     audio.pause();
     audio.src = url;
-    audio.currentTime = 0;
+    audio.currentTime = Math.min(this.resumeOffsetSec, Math.max(0, clip.durationSec - 0.05));
+    this.resumeOffsetSec = 0;
     applyPlaybackRate(audio, this.speed);
 
     this.activeClip = clip;
@@ -714,10 +765,7 @@ export class SynchronizedAudioPlayer {
     this.preloadStandby(index + 1);
 
     await audio.play();
-    if (token !== this.playToken) {
-      audio.pause();
-      return;
-    }
+    if (token !== this.playToken) return;
     // Re-assert playbackRate after play() resolves so Chromium never silently resets
     // rate to 1.0x when metadata finishes loading on a freshly assigned blob URL.
     applyPlaybackRate(audio, this.speed);
@@ -750,7 +798,9 @@ export class SynchronizedAudioPlayer {
     const cachedNext = this.synthQueue.getCached(nextItem.sentenceId, nextItem.spokenText);
 
     // Fast path: standby audio element already preloaded next sentence -> swap seamlessly!
-    if (cachedNext && this.standbyKey === cachedNext.cacheKey && this.standbyIndex === nextIndex) {
+    if (cachedNext) {
+      // A clip can finish synthesizing while the previous play() is still pending.
+      this.preloadStandby(nextIndex);
       this.activeSlot = this.activeSlot === 'A' ? 'B' : 'A';
       this.standbyKey = null;
       this.standbyIndex = -1;
@@ -768,10 +818,7 @@ export class SynchronizedAudioPlayer {
 
       try {
         await this.activeAudio.play();
-        if (token !== this.playToken) {
-          this.activeAudio.pause();
-          return;
-        }
+        if (token !== this.playToken) return;
         applyPlaybackRate(this.activeAudio, this.speed);
         this.handlingSentenceEnded = false;
         this.lastPlayAdvanceTs = performance.now();
@@ -781,6 +828,7 @@ export class SynchronizedAudioPlayer {
         this.startRafLoop();
         this.emitState();
       } catch (err) {
+        if (token !== this.playToken) return;
         this.handlingSentenceEnded = false;
         this.error = err instanceof Error ? err.message : String(err);
         this.status = 'paused';
@@ -793,39 +841,23 @@ export class SynchronizedAudioPlayer {
     // measured synthesis speed vs. active playbackSpeed so playback won't stutter again!
     this.stopRafLoop();
     this.status = 'buffering';
+    this.activeClip = null;
     this.currentIndex = nextIndex;
     this.highlighter.setActiveSentence(nextItem.sentenceId, this.autoScrollEnabled);
     const plan = this.bufferAdvisor.computePlan({
       playbackSpeed: this.speed,
       remainingAudioSec: this.computeRemaining1xSec(nextIndex),
     });
-    this.rebufferReadySec = 0;
-    this.rebufferTargetSec = plan.rebufferTargetSec;
-    this.emitState();
-
     try {
-      const clip = await this.synthQueue.waitForBufferCushion(
-        nextIndex,
-        plan.rebufferTargetSec,
-        plan.rebufferMaxClips,
-        (readySec, targetSec) => {
-          if (token !== this.playToken) return;
-          this.rebufferReadySec = readySec;
-          this.rebufferTargetSec = targetSec;
-          this.emitState();
-        },
-        () => token !== this.playToken,
+      const clip = await this.bufferForPlayback(
+        nextIndex, plan.rebufferTargetSec, plan.rebufferMaxClips, token,
       );
       if (token !== this.playToken) return;
-      this.rebufferReadySec = 0;
-      this.rebufferTargetSec = 0;
       this.handlingSentenceEnded = false;
       await this.startClipOnActive(clip, nextIndex, token);
     } catch (err) {
-      this.handlingSentenceEnded = false;
       if (token !== this.playToken) return;
-      this.rebufferReadySec = 0;
-      this.rebufferTargetSec = 0;
+      this.handlingSentenceEnded = false;
       this.error = err instanceof Error ? err.message : String(err);
       this.status = 'paused';
       this.emitState();
@@ -909,6 +941,7 @@ export class SynchronizedAudioPlayer {
     this.activeClip = null;
     this.activeWord = null;
     this.currentIndex = 0;
+    this.resumeOffsetSec = 0;
     this.status = 'idle';
     this.highlighter.clear();
     this.emitState();
@@ -946,7 +979,7 @@ export class SynchronizedAudioPlayer {
   private emitState(): void {
     const realDurations = this.synthQueue.getRealDurationsMap();
     const curAudioTime =
-      this.activeClip && this.activeAudio.src ? this.activeAudio.currentTime : 0;
+      this.getPosition().offsetSec;
     const times = computePlaybackProgressTimes(
       this.queue,
       this.currentIndex,

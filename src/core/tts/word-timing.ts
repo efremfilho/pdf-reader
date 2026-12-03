@@ -1,7 +1,7 @@
 /**
  * Pure PCM silence detection and weighted word-timing estimation.
  *
- * When a TTS engine does not provide native word timestamps (e.g. Supertonic 3),
+ * When a TTS engine does not provide native word timestamps,
  * this module:
  * 1. Detects actual leading and trailing silence in the PCM waveform via RMS
  *    energy frames so highlights never drift on vocoder padding.
@@ -166,7 +166,7 @@ export function estimateWordTimings(
 }
 
 /**
- * Aligns native engine word timings (e.g. Kokoro timestamped) onto `displayWords`.
+ * Aligns native engine word timings onto `displayWords`.
  */
 export function applyNativeWordTimings(
   displayWords: WordSpan[],

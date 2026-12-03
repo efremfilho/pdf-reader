@@ -1,7 +1,6 @@
 /**
  * Model weight download + Cache Storage helper.
- * ONLY model weight files are cached here; document bytes, text, and audio
- * are NEVER stored in Cache Storage, IndexedDB, localStorage, or OPFS.
+ * Document recovery uses a separate IndexedDB database.
  */
 
 export const MODEL_CACHE_NAMES = [
@@ -92,6 +91,14 @@ export async function fetchModelArrayBuffer(
     elapsedMs: performance.now() - start,
     fromCache: false,
   };
+}
+
+export async function removeRetiredVoiceWeights(): Promise<void> {
+  if (typeof caches === 'undefined' || !(await caches.has(MODEL_CACHE_NAMES[0]))) return;
+  const cache = await caches.open(MODEL_CACHE_NAMES[0]);
+  const retired = /\/(?:open-world-group\/Supertonic-3-ONNX|onnx-community\/Kokoro-82M-v1\.0-ONNX-timestamped)\/resolve\//i;
+  const entries = (await cache.keys()).filter(request => retired.test(new URL(request.url).pathname));
+  await Promise.all(entries.map(request => cache.delete(request)));
 }
 
 export async function clearDownloadedModelCaches(): Promise<number> {

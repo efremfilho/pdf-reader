@@ -4,6 +4,8 @@ import en3ColFixtureUrl from '../../fixtures/synthetic/synthetic-en-3col.pdf?url
 import pt2ColFixtureUrl from '../../fixtures/synthetic/synthetic-pt-2col.pdf?url';
 import scannedFixtureUrl from '../../fixtures/synthetic/synthetic-scanned.pdf?url';
 import { runIncrementalDocumentPipeline } from '../core/document-pipeline.ts';
+import { RAPIDO_MODEL } from '../core/config.ts';
+import { acceptedDocuments, documentExtension, importTextDocument, supportsDocument } from '../core/import-document.ts';
 import { BufferDocumentSource, FileDocumentSource, type DocumentSource } from '../core/document-source.ts';
 import { buildExportFilename } from '../core/export/audio-export-plan.ts';
 import {
@@ -16,23 +18,16 @@ import { docToMarkdown } from '../core/markdown.ts';
 import {
   clearDownloadedModelCaches,
   inspectDownloadedModelCacheBytes,
+  removeRetiredVoiceWeights,
 } from '../core/model-cache.ts';
 import {
   DownloadSpeedTracker,
   formatDurationHuman,
 } from '../core/tts/adaptive-buffer.ts';
-import {
-  KokoroTtsEngine,
-  isKokoroEnVoice,
-  isKokoroPtVoice,
-  isKokoroVoice,
-} from '../core/tts/kokoro-engine.ts';
-import { MultiTtsEngine } from '../core/tts/multi-engine.ts';
-import { RapidoTtsEngine, isRapidoVoice } from '../core/tts/rapido-engine.ts';
+import { RapidoTtsEngine, resolveRapidoVoiceSpec } from '../core/tts/rapido-engine.ts';
 import { buildReadingQueue } from '../core/tts/reading-queue.ts';
-import { SupertonicTtsEngine } from '../core/tts/supertonic-engine.ts';
 import { DEFAULT_SKIP_OPTIONS, type SkipOptions, type TtsEngine } from '../core/tts/types.ts';
-import type { Doc, ExecutionBackend, LayoutAnalyzer, LayoutAnalyzerMode } from '../core/types.ts';
+import type { Doc, ExecutionBackend, LayoutAnalyzer, LayoutAnalyzerMode, OcrPages } from '../core/types.ts';
 import {
   runBackgroundVisualSummaries,
   visualBlockKey,
@@ -51,7 +46,6 @@ import {
   SidebarDrawer,
   type AudioExportScope,
   type ExportScopeSummary,
-  type SpeechLangPreference,
 } from './components/SidebarDrawer.tsx';
 import { UnifiedLoader } from './components/UnifiedLoader.tsx';
 import { detectUiLang, getMessages, type AboutSectionId, type UiLang } from './i18n.ts';
@@ -60,17 +54,17 @@ import {
   extractSessionMeta,
   loadSessionSnapshot,
   saveSessionSnapshot,
-  updateSessionProgress,
+  saveSessionOcrPage,
+  saveSessionCursor,
+  type SavedSessionSnapshot,
   type SavedSessionMeta,
 } from './session-recovery.ts';
 import { ScreenWakeLockGuard } from './wake-lock.ts';
 import {
   createAudioExportWorkerClient,
   createHeronWorkerClient,
-  createKokoroWorkerClient,
   createPdfWorkerClient,
   createRapidoWorkerClient,
-  createSupertonicWorkerClient,
   createVlmWorkerClient,
 } from './worker-clients.ts';
 
@@ -78,14 +72,17 @@ type ActiveView = 'reader' | 'layout' | 'about';
 type VoicePrepState = 'idle' | 'pending' | 'running' | 'done' | 'skipped';
 
 const PREFS_KEY = 'pdf-reader:prefs';
-const PREFS_VERSION = 2;
+const PREFS_VERSION = 4;
+type ReadingVoices = Record<Doc['language'], string>;
 
 interface StoredPrefs {
   prefsVersion?: number;
   speed?: number;
   voice?: string;
+  voices?: Partial<ReadingVoices>;
   fontSizePx?: number;
   theme?: 'light' | 'dark';
+  uiLang?: UiLang;
   skipOptions?: SkipOptions;
 }
 
@@ -93,17 +90,7 @@ function loadPrefs(): StoredPrefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (!raw) return {};
-    const parsed = JSON.parse(raw) as StoredPrefs;
-    // Upgrade legacy v1 default Rápido PT-BR voice preferences to Supertonic 3 (`F1`)
-    // for rock-solid speaker consistency and ~2.4x faster playback & offline export.
-    if (
-      parsed.prefsVersion !== PREFS_VERSION &&
-      typeof parsed.voice === 'string' &&
-      parsed.voice.startsWith('rapido:')
-    ) {
-      parsed.voice = 'F1';
-    }
-    return parsed;
+    return JSON.parse(raw) ?? {};
   } catch {
     return {};
   }
@@ -148,7 +135,7 @@ const INITIAL_PLAYER_STATE: PlayerSnapshot = {
 export function App() {
   const initialPrefs = useMemo(loadPrefs, []);
 
-  const [uiLang, setUiLang] = useState<UiLang>(detectUiLang);
+  const [uiLang, setUiLang] = useState<UiLang>(() => initialPrefs.uiLang ?? detectUiLang());
   const [theme, setTheme] = useState<'light' | 'dark'>(
     () =>
       initialPrefs.theme ??
@@ -156,14 +143,15 @@ export function App() {
   );
   const [fontSizePx, setFontSizePx] = useState<number>(initialPrefs.fontSizePx ?? 17);
   const [speed, setSpeed] = useState<number>(initialPrefs.speed ?? 1.0);
-  const [voice, setVoice] = useState<string>(initialPrefs.voice ?? 'F1');
+  const [voice, setVoice] = useState(() => resolveRapidoVoiceSpec(initialPrefs.voice ?? initialPrefs.voices?.pt).id);
   const [skipOptions, setSkipOptions] = useState<SkipOptions>(
-    initialPrefs.skipOptions ?? DEFAULT_SKIP_OPTIONS,
+    { ...DEFAULT_SKIP_OPTIONS, ...initialPrefs.skipOptions },
   );
-  const [speechLangMode, setSpeechLangMode] = useState<SpeechLangPreference>('auto');
-  const voiceManualRef = useRef(false);
   const prewarmedSourceIdRef = useRef<string | null>(null);
-  const pendingRestoreIndexRef = useRef<number | null>(null);
+  const pendingRestore = useRef<Pick<SavedSessionSnapshot, 'sentenceIndex' | 'offsetSec' | 'scrollTop'> | null>(null);
+  const lastOcrRef = useRef<{ source: DocumentSource; pages: OcrPages } | null>(null);
+  const sessionIdRef = useRef<string | null>(null);
+  const openedOnce = useRef(false);
 
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [savedSession, setSavedSession] = useState<SavedSessionMeta | null>(null);
@@ -174,6 +162,7 @@ export function App() {
   const [webgpuInfo, setWebgpuInfo] = useState<string | null>(null);
 
   const [cacheBytes, setCacheBytes] = useState(0);
+  const [rapidoCached, setRapidoCached] = useState(false);
   const [view, setView] = useState<ActiveView>('reader');
   const [previousView, setPreviousView] = useState<'reader' | 'layout'>('reader');
   const [aboutSection, setAboutSection] = useState<AboutSectionId | null>(null);
@@ -238,10 +227,6 @@ export function App() {
   docRef.current = doc;
   activeSourceIdRef.current = source?.id ?? null;
 
-  const detectedDocLang: 'pt' | 'en' = doc?.language ?? (uiLang === 'pt-BR' ? 'pt' : 'en');
-  const speechLang: 'pt' | 'en' =
-    speechLangMode === 'auto' ? (doc?.language ?? 'en') : speechLangMode;
-
   const t = getMessages(uiLang);
 
   // Persist ONLY small UI/playback preferences (zero document data in localStorage).
@@ -250,6 +235,7 @@ export function App() {
     document.documentElement.lang = uiLang;
     savePrefs({
       prefsVersion: PREFS_VERSION,
+      uiLang,
       speed,
       voice,
       fontSizePx,
@@ -257,13 +243,6 @@ export function App() {
       skipOptions,
     });
   }, [fontSizePx, skipOptions, speed, theme, uiLang, voice]);
-
-  // Check for a local IndexedDB session recovery snapshot on mount (protects against reloads/misclicks).
-  useEffect(() => {
-    void loadSessionSnapshot().then((snap) => {
-      setSavedSession(snap ? extractSessionMeta(snap) : null);
-    });
-  }, []);
 
   // Close Reset confirmation dialog on Escape.
   useEffect(() => {
@@ -296,13 +275,15 @@ export function App() {
     try {
       const info = await inspectDownloadedModelCacheBytes();
       setCacheBytes(info.totalBytes);
+      setRapidoCached(info.entries.some(entry => new URL(entry.url).pathname.endsWith('/' + RAPIDO_MODEL.files.decoder)));
     } catch {
       setCacheBytes(0);
+      setRapidoCached(false);
     }
   }, []);
 
   useEffect(() => {
-    void refreshCacheInfo();
+    void removeRetiredVoiceWeights().then(refreshCacheInfo, refreshCacheInfo);
     const probeGpu = async () => {
       const nav = navigator as Navigator & {
         gpu?: {
@@ -360,14 +341,8 @@ export function App() {
     return buildReadingQueue(doc, skipOptions);
   }, [doc, skipOptions]);
 
-  // Full upfront unified loading gate: wait for ALL pages AND neural voice + initial
-  // audio buffer so reading & playback run at 100% speed with zero PDF CPU contention.
-  const isDocumentReady = Boolean(
-    source &&
-      doc &&
-      docScanComplete &&
-      (voicePrepState === 'done' || voicePrepState === 'skipped'),
-  );
+  const isDocumentReady = Boolean(source && doc && docScanComplete);
+  const isPdf = !source || documentExtension(source.name) === 'pdf';
   const isUnifiedLoading = Boolean(source && !errorMessage && !isDocumentReady);
   const currentPageNumber =
     (readingQueue[playerState.currentIndex]?.pageIndex ?? 0) + 1;
@@ -396,26 +371,8 @@ export function App() {
         ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
         : undefined;
     const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
-    const isHeavy = isRapidoVoice(voice);
-    const exportWorkers = isHeavy
-      ? navMem !== undefined && navMem < 8
-        ? 1
-        : Math.min(2, Math.max(1, Math.floor(cores / 4)))
-      : navMem !== undefined && navMem < 4
-        ? 1
-        : cores >= 6 && (navMem === undefined || navMem >= 8)
-          ? 3
-          : cores >= 4
-            ? 2
-            : 1;
-
-    const fallbackSingleRtf = isHeavy
-      ? backend === 'webgpu'
-        ? 0.9
-        : 1.05
-      : isKokoroVoice(voice)
-        ? 0.25
-        : 0.42;
+    const exportWorkers = navMem !== undefined && navMem < 8 ? 1 : Math.min(2, Math.max(1, Math.floor(cores / 4)));
+    const fallbackSingleRtf = backend === 'webgpu' ? 0.9 : 1.05;
     const singleRtf = playerState.measuredSingleWorkerRtf ?? fallbackSingleRtf;
     const effWorkers = 1 + Math.max(0, exportWorkers - 1) * 0.88;
     const estGen = (audioSec: number) =>
@@ -592,37 +549,31 @@ export function App() {
       return playerRef.current;
     }
     playerRef.current?.dispose();
-    const engine = new MultiTtsEngine(
-      new SupertonicTtsEngine(() => createSupertonicWorkerClient(), backend),
-      new KokoroTtsEngine(() => createKokoroWorkerClient(), backend),
-      new RapidoTtsEngine(() => createRapidoWorkerClient(), backend),
-    );
-    const nextPlayer = new SynchronizedAudioPlayer(engine, {
-      onStateChange: (snapshot) => {
-        setPlayerState(snapshot);
-        if (snapshot.status === 'playing' && snapshot.modelDownloadPercent === null) {
-          void refreshCacheInfo();
-        }
-      },
-    });
+    const engine = new RapidoTtsEngine(createRapidoWorkerClient, backend);
+    const nextPlayer = new SynchronizedAudioPlayer(engine, { onStateChange: setPlayerState });
     nextPlayer.setSpeed(speed);
     nextPlayer.setAutoScroll(autoScroll);
     playerRef.current = nextPlayer;
     playerBackendRef.current = backend;
     return nextPlayer;
-  }, [autoScroll, backend, refreshCacheInfo, speed]);
+  }, [autoScroll, backend, speed]);
 
-  // Match voice dialect automatically: Supertonic 3 (`F1`..`M5`) handles both PT-BR
-  // and EN with consistent speaker timbre and fast multi-worker throughput.
   useEffect(() => {
-    if (speechLang === 'pt') {
-      if (isKokoroEnVoice(voice)) {
-        setVoice('F1');
-      }
-    } else if (speechLang === 'en' && (isRapidoVoice(voice) || isKokoroPtVoice(voice))) {
-      setVoice(voiceManualRef.current ? 'kokoro:af_heart' : 'F1');
+    if (playerState.status === 'playing') void refreshCacheInfo();
+  }, [playerState.status, refreshCacheInfo]);
+
+  useEffect(() => {
+    if (!isDocumentReady || !doc || !pendingRestore.current) return;
+    const cursor = pendingRestore.current;
+    pendingRestore.current = null;
+    if (readingQueue.length) {
+      const p = ensurePlayer();
+      p.setQueue(readingQueue, 'pt', voice);
+      p.setSpeed(speed);
+      p.restoreIndex(cursor.sentenceIndex, cursor.offsetSec, cursor.scrollTop === undefined);
     }
-  }, [speechLang, voice]);
+    if (mainScrollRef.current && cursor.scrollTop !== undefined) mainScrollRef.current.scrollTop = cursor.scrollTop;
+  }, [doc, ensurePlayer, isDocumentReady, readingQueue, speed, voice]);
 
   // If the scanned document has no speakable text, skip voice prewarm.
   useEffect(() => {
@@ -642,15 +593,13 @@ export function App() {
     if (!source || !doc || !docScanComplete || doc.isScanned || readingQueue.length === 0) return;
     if (voicePrepState !== 'pending') return;
     if (prewarmedSourceIdRef.current === source.id) return;
-    if (speechLang === 'pt' && isKokoroEnVoice(voice)) return;
-    if (speechLang === 'en' && (isRapidoVoice(voice) || isKokoroPtVoice(voice))) return;
 
     const capturedSourceId = source.id;
     prewarmedSourceIdRef.current = capturedSourceId;
     setVoicePrepState('running');
 
     const p = ensurePlayer();
-    p.setQueue(readingQueue, speechLang, voice);
+    p.setQueue(readingQueue, 'pt', voice);
     p.setSpeed(speed);
     void p.prewarm().finally(() => {
       if (activeSourceIdRef.current === capturedSourceId) {
@@ -665,16 +614,15 @@ export function App() {
     readingQueue,
     refreshCacheInfo,
     source,
-    speechLang,
     speed,
     voice,
     voicePrepState,
   ]);
 
   useEffect(() => {
-    if (!doc || doc.isScanned) return;
+    if (!doc || !docScanComplete || doc.isScanned) return;
     if (playerRef.current) {
-      playerRef.current.setQueue(readingQueue, speechLang, voice);
+      playerRef.current.setQueue(readingQueue, 'pt', voice);
     } else {
       setPlayerState((prev) => ({
         ...prev,
@@ -683,7 +631,7 @@ export function App() {
         activeSentenceId: readingQueue[0]?.sentenceId ?? null,
       }));
     }
-  }, [doc, readingQueue, speechLang, voice]);
+  }, [doc, docScanComplete, readingQueue, voice]);
 
   useEffect(() => {
     playerRef.current?.setAutoScroll(autoScroll);
@@ -779,46 +727,46 @@ export function App() {
   const handleTogglePlay = useCallback(() => {
     if (!isDocumentReady || !doc || doc.isScanned || readingQueue.length === 0) return;
     const p = ensurePlayer();
-    p.setQueue(readingQueue, speechLang, voice);
+    p.setQueue(readingQueue, 'pt', voice);
     p.setSpeed(speed);
     void p.togglePlayPause();
-  }, [doc, ensurePlayer, isDocumentReady, readingQueue, speechLang, speed, voice]);
+  }, [doc, ensurePlayer, isDocumentReady, readingQueue, speed, voice]);
 
   const handleSelectSentence = useCallback(
     (sentenceId: string) => {
       if (!isDocumentReady || !doc || doc.isScanned || readingQueue.length === 0) return;
       const p = ensurePlayer();
-      p.setQueue(readingQueue, speechLang, voice);
+      p.setQueue(readingQueue, 'pt', voice);
       p.setSpeed(speed);
       void p.playSentenceById(sentenceId);
     },
-    [doc, ensurePlayer, isDocumentReady, readingQueue, speechLang, speed, voice],
+    [doc, ensurePlayer, isDocumentReady, readingQueue, speed, voice],
   );
 
   const handleSeekIndex = useCallback(
     (index: number) => {
       if (!isDocumentReady || !doc || doc.isScanned || readingQueue.length === 0) return;
       const p = ensurePlayer();
-      p.setQueue(readingQueue, speechLang, voice);
+      p.setQueue(readingQueue, 'pt', voice);
       p.setSpeed(speed);
       void p.playFromIndex(index);
     },
-    [doc, ensurePlayer, isDocumentReady, readingQueue, speechLang, speed, voice],
+    [doc, ensurePlayer, isDocumentReady, readingQueue, speed, voice],
   );
 
   const handlePrevSentence = useCallback(() => {
     if (!isDocumentReady || !doc || doc.isScanned || readingQueue.length === 0) return;
     const p = ensurePlayer();
-    p.setQueue(readingQueue, speechLang, voice);
+    p.setQueue(readingQueue, 'pt', voice);
     void p.prevSentence();
-  }, [doc, ensurePlayer, isDocumentReady, readingQueue, speechLang, voice]);
+  }, [doc, ensurePlayer, isDocumentReady, readingQueue, voice]);
 
   const handleNextSentence = useCallback(() => {
     if (!isDocumentReady || !doc || doc.isScanned || readingQueue.length === 0) return;
     const p = ensurePlayer();
-    p.setQueue(readingQueue, speechLang, voice);
+    p.setQueue(readingQueue, 'pt', voice);
     void p.nextSentence();
-  }, [doc, ensurePlayer, isDocumentReady, readingQueue, speechLang, voice]);
+  }, [doc, ensurePlayer, isDocumentReady, readingQueue, voice]);
 
   // Global keyboard shortcuts (active only when document is fully ready & reading).
   useEffect(() => {
@@ -866,42 +814,52 @@ export function App() {
     view,
   ]);
 
-  // Restore saved reading position automatically once a recovered PDF finishes opening.
-  useEffect(() => {
-    if (!isDocumentReady || !doc || doc.isScanned || readingQueue.length === 0) return;
-    const pendingIdx = pendingRestoreIndexRef.current;
-    if (pendingIdx === null) return;
-    pendingRestoreIndexRef.current = null;
-    const p = ensurePlayer();
-    p.setQueue(readingQueue, speechLang, voice);
-    p.setSpeed(speed);
-    p.restoreIndex(pendingIdx);
-  }, [doc, ensurePlayer, isDocumentReady, readingQueue, speechLang, speed, voice]);
+  const persistCursor = useCallback((autoResume = true) => {
+    const sessionId = sessionIdRef.current;
+    if (!sessionId || !isDocumentReady || !doc || pendingRestore.current) return;
+    const position = playerRef.current?.getPosition() ?? { sentenceIndex: 0, offsetSec: 0 };
+    saveSessionCursor({
+      sessionId, ...position, autoResume,
+      scrollTop: mainScrollRef.current?.scrollTop ?? 0,
+      totalSentences: readingQueue.length,
+      pageNumber: (readingQueue[position.sentenceIndex]?.pageIndex ?? 0) + 1,
+      totalPages: doc.pageCount,
+    });
+  }, [doc, isDocumentReady, readingQueue]);
 
-  // Periodically persist current reading position onto the local IndexedDB session snapshot
-  // so accidental refreshes or Reset clicks never lose your place.
   useEffect(() => {
-    if (!isDocumentReady || !doc || !source || doc.isScanned) return;
-    const timer = window.setTimeout(() => {
-      const size = source.byteLength ?? 0;
-      void updateSessionProgress({
-        name: source.name,
-        size,
-        sentenceIndex: playerState.currentIndex,
-        totalSentences: readingQueue.length,
-        pageNumber: currentPageNumber,
-        totalPages: doc.pageCount,
-      });
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [currentPageNumber, doc, isDocumentReady, playerState.currentIndex, readingQueue.length, source]);
+    if (isDocumentReady && view === 'reader') persistCursor();
+  }, [isDocumentReady, persistCursor, playerState.currentIndex, playerState.status, view]);
+
+  useEffect(() => {
+    if (!isDocumentReady || view !== 'reader') return;
+    const save = () => persistCursor();
+    const onHidden = () => { if (document.hidden) save(); };
+    const timer = window.setInterval(save, 1500);
+    window.addEventListener('pagehide', save);
+    document.addEventListener('visibilitychange', onHidden);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('pagehide', save);
+      document.removeEventListener('visibilitychange', onHidden);
+    };
+  }, [isDocumentReady, persistCursor, view]);
 
   const openDocument = useCallback(
     async (
       nextSource: DocumentSource,
       requestedAnalyzer: LayoutAnalyzerMode = analyzerMode,
       requestedBackend: ExecutionBackend = backend,
+      recovered?: SavedSessionSnapshot,
     ) => {
+      if (!supportsDocument(nextSource.name)) {
+        setErrorMessage(t.unsupportedDocument);
+        return;
+      }
+      openedOnce.current = true;
+      sessionIdRef.current = null;
+      pendingRestore.current = recovered ? { sentenceIndex: recovered.sentenceIndex, offsetSec: recovered.offsetSec, scrollTop: recovered.scrollTop } : null;
+      const pdfInput = documentExtension(nextSource.name) === 'pdf';
       const hadInFlightExtraction = Boolean(abortRef.current && !abortRef.current.signal.aborted);
       abortRef.current?.abort();
       summaryAbortRef.current?.abort();
@@ -911,15 +869,13 @@ export function App() {
       playerRef.current?.clearDocumentAudio();
       summaryCacheRef.current.clear();
       summaryAttemptedRef.current.clear();
-      setSpeechLangMode('auto');
-      voiceManualRef.current = false;
       prewarmedSourceIdRef.current = null;
       setResetConfirmOpen(false);
 
       const controller = new AbortController();
       abortRef.current = controller;
 
-      const shouldPrewarmVoice = requestedAnalyzer === 'heron' || cacheBytes > 0;
+      const shouldPrewarmVoice = (pdfInput && requestedAnalyzer === 'heron') || rapidoCached;
 
       setDrawerOpen(false);
       setSource(nextSource);
@@ -938,140 +894,178 @@ export function App() {
       clearReadyExportDownload();
       setPlayerState({ ...INITIAL_PLAYER_STATE, speed });
 
-      const pdfClient = pdfClientRef.current ?? createPdfWorkerClient();
-      pdfClientRef.current = pdfClient;
+      const ocrPages = recovered?.ocrPages ?? (lastOcrRef.current?.source === nextSource ? lastOcrRef.current.pages : {});
+      const sessionId = recovered?.sessionId ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
+      const failedOcrPages: number[] = [];
+      lastOcrRef.current = pdfInput ? { source: nextSource, pages: ocrPages } : null;
 
       try {
         // Read bytes once so both PDF extraction and local misclick-recovery snapshot share them.
         const rawBytes = await nextSource.readBytes();
         if (controller.signal.aborted) return;
-        const workingSource = new BufferDocumentSource(nextSource.name, rawBytes, nextSource.id);
+        let fileSave: Promise<boolean> | undefined = recovered ? Promise.resolve(true) : undefined;
+        let checkpointFailed = false;
+        const activateSession = (totalPages: number, totalSentences: number) => {
+          sessionIdRef.current = sessionId;
+          saveSessionCursor({
+            sessionId, autoResume: true, totalPages, totalSentences,
+            sentenceIndex: recovered?.sentenceIndex ?? 0, offsetSec: recovered?.offsetSec ?? 0,
+            scrollTop: recovered?.scrollTop, pageNumber: recovered?.pageNumber ?? 1,
+          }, true);
+        };
+        if (recovered) activateSession(recovered.totalPages, recovered.totalSentences);
+        const persistFile = async (totalPages: number, totalSentences: number) => {
+          const saved = await saveSessionSnapshot({
+            sessionId, name: nextSource.name, size: rawBytes.byteLength,
+            pdfBytes: rawBytes.buffer instanceof ArrayBuffer && rawBytes.byteLength === rawBytes.buffer.byteLength
+              ? rawBytes.buffer : rawBytes.slice().buffer,
+            ocrPages, totalPages, totalSentences, analyzerMode: requestedAnalyzer,
+            sentenceIndex: recovered?.sentenceIndex ?? 0, pageNumber: recovered?.pageNumber ?? 1,
+            offsetSec: recovered?.offsetSec, scrollTop: recovered?.scrollTop, savedAt: Date.now(),
+          }, controller.signal);
+          if (saved && !controller.signal.aborted) activateSession(totalPages, totalSentences);
+          return saved;
+        };
+        let finalDoc: Doc;
+        if (pdfInput) {
+          const pdfClient = pdfClientRef.current ?? createPdfWorkerClient();
+          pdfClientRef.current = pdfClient;
+          const workingSource = new BufferDocumentSource(nextSource.name, rawBytes, nextSource.id);
 
-        let analyzer: LayoutAnalyzer = new HeuristicLayout();
+          let analyzer: LayoutAnalyzer = new HeuristicLayout();
 
-        if (requestedAnalyzer === 'heron') {
-          try {
-            if (
-              !heronClientRef.current ||
-              heronInitializedBackendRef.current !== requestedBackend
-            ) {
-              terminateHeronWorker();
-              const heronClient = createHeronWorkerClient();
-              heronClientRef.current = heronClient;
-              setStatusMessage(t.loadingHeronStatus(requestedBackend));
-              heronDownloadTrackerRef.current.reset();
-              const initRes = await heronClient.init(requestedBackend, (p) => {
-                if (p.loadedBytes && p.totalBytes) {
-                  const snap = heronDownloadTrackerRef.current.update(p.loadedBytes, p.totalBytes);
-                  setDownloadPercent(snap.percent);
-                  const speedParts = [`${snap.percent}%`];
-                  if (snap.mbPerSec !== null && snap.mbPerSec > 0) {
-                    speedParts.push(`${snap.mbPerSec.toFixed(1)} MB/s`);
-                    if (snap.etaSec !== null && snap.etaSec > 0) {
-                      speedParts.push(`~${formatDurationHuman(snap.etaSec)}`);
+          if (requestedAnalyzer === 'heron') {
+            try {
+              if (
+                !heronClientRef.current ||
+                heronInitializedBackendRef.current !== requestedBackend
+              ) {
+                terminateHeronWorker();
+                const heronClient = createHeronWorkerClient();
+                heronClientRef.current = heronClient;
+                setStatusMessage(t.loadingHeronStatus(requestedBackend));
+                heronDownloadTrackerRef.current.reset();
+                const initRes = await heronClient.init(requestedBackend, (p) => {
+                  if (p.loadedBytes && p.totalBytes) {
+                    const snap = heronDownloadTrackerRef.current.update(p.loadedBytes, p.totalBytes);
+                    setDownloadPercent(snap.percent);
+                    const speedParts = [`${snap.percent}%`];
+                    if (snap.mbPerSec !== null && snap.mbPerSec > 0) {
+                      speedParts.push(`${snap.mbPerSec.toFixed(1)} MB/s`);
+                      if (snap.etaSec !== null && snap.etaSec > 0) {
+                        speedParts.push(`~${formatDurationHuman(snap.etaSec)}`);
+                      }
                     }
+                    setStatusMessage(
+                      `Heron: ${formatMb(p.loadedBytes)} / ${formatMb(p.totalBytes)} (${speedParts.join(' · ')})`,
+                    );
+                  } else if (p.detail) {
+                    setDownloadPercent(null);
+                    setStatusMessage(p.detail);
                   }
-                  setStatusMessage(
-                    `Heron: ${formatMb(p.loadedBytes)} / ${formatMb(p.totalBytes)} (${speedParts.join(' · ')})`,
-                  );
-                } else if (p.detail) {
-                  setDownloadPercent(null);
-                  setStatusMessage(p.detail);
-                }
-              });
-              if (initRes.type !== 'layout:ready') {
-                throw new Error('Heron layout initialization failed');
-              }
-              heronInitializedBackendRef.current = requestedBackend;
-              setDownloadPercent(null);
-              void refreshCacheInfo();
-            }
-
-            const client = heronClientRef.current!;
-            analyzer = new HeronLayout(async (rgba, iw, ih, pw, ph) => {
-              const det = await client.detect(rgba, iw, ih, pw, ph);
-              if (det.type !== 'layout:regions') {
-                throw new Error('Unexpected Heron detect response');
-              }
-              return det.regions;
-            });
-          } catch (heronErr) {
-            console.warn('Heron load failed, falling back to HeuristicLayout:', heronErr);
-            terminateHeronWorker();
-            setDownloadPercent(null);
-            setFallbackWarning(t.heronFallbackNotice);
-            analyzer = new HeuristicLayout();
-          }
-        }
-
-        if (controller.signal.aborted) return;
-
-        const finalDoc = await runIncrementalDocumentPipeline(
-          workingSource,
-          pdfClient,
-          analyzer,
-          {
-            onPageReady: (partialDoc) => {
-              if (!controller.signal.aborted) {
-                setDoc(() => {
-                  if (summaryCacheRef.current.size === 0) return partialDoc;
-                  return {
-                    ...partialDoc,
-                    blocks: partialDoc.blocks.map((b) => {
-                      const existing = summaryCacheRef.current.get(visualBlockKey(b));
-                      return existing ? { ...b, summary: existing } : b;
-                    }),
-                  };
                 });
+                if (initRes.type !== 'layout:ready') {
+                  throw new Error('Heron layout initialization failed');
+                }
+                heronInitializedBackendRef.current = requestedBackend;
+                setDownloadPercent(null);
+                void refreshCacheInfo();
               }
+
+              const client = heronClientRef.current!;
+              analyzer = new HeronLayout(async (rgba, iw, ih, pw, ph) => {
+                const det = await client.detect(rgba, iw, ih, pw, ph);
+                if (det.type !== 'layout:regions') {
+                  throw new Error('Unexpected Heron detect response');
+                }
+                return det.regions;
+              });
+            } catch (heronErr) {
+              console.warn('Heron load failed, falling back to HeuristicLayout:', heronErr);
+              terminateHeronWorker();
+              setDownloadPercent(null);
+              setFallbackWarning(t.heronFallbackNotice);
+              analyzer = new HeuristicLayout();
+            }
+          }
+
+          if (controller.signal.aborted) return;
+
+          finalDoc = await runIncrementalDocumentPipeline(
+            workingSource,
+            pdfClient,
+            analyzer,
+            {
+              onPageReady: (partialDoc) => {
+                if (!controller.signal.aborted) {
+                  setDoc(() => {
+                    if (summaryCacheRef.current.size === 0) return partialDoc;
+                    return {
+                      ...partialDoc,
+                      blocks: partialDoc.blocks.map((b) => {
+                        const existing = summaryCacheRef.current.get(visualBlockKey(b));
+                        return existing ? { ...b, summary: existing } : b;
+                      }),
+                    };
+                  });
+                }
+              },
+              onPageProgress: (done, total) => {
+                if (!controller.signal.aborted) {
+                  setScanPagesProgress({ done, total });
+                }
+              },
+              onStatus: (msg) => {
+                if (!controller.signal.aborted) {
+                  setStatusMessage(msg);
+                }
+              },
             },
-            onPageProgress: (done, total) => {
-              if (!controller.signal.aborted) {
-                setScanPagesProgress({ done, total });
-              }
+            {
+              renderScale: 2.0,
+              includePagePng: true,
+              deferFinalAssembly: true,
+              ocr: {
+                pages: ocrPages,
+                onProgress: (page, total, percent) => {
+                  if (controller.signal.aborted) return;
+                  fileSave ??= persistFile(total, 0);
+                  setStatusMessage(t.ocrProgress(page, total, percent));
+                },
+                onRecognized: async (page, items) => {
+                  if (!(await fileSave)) return;
+                  const saved = await saveSessionOcrPage(sessionId, page, items, controller.signal);
+                  if (!saved) checkpointFailed = true;
+                },
+                onError: page => failedOcrPages.push(page),
+              },
+              signal: controller.signal,
             },
-            onStatus: (msg) => {
-              if (!controller.signal.aborted) {
-                setStatusMessage(msg);
-              }
-            },
-          },
-          {
-            renderScale: 2.0,
-            includePagePng: true,
-            deferFinalAssembly: true,
-            signal: controller.signal,
-          },
-        );
+          );
+        } else {
+          finalDoc = await importTextDocument(nextSource.name, rawBytes, controller.signal);
+          if (controller.signal.aborted) return;
+          setDoc(finalDoc);
+        }
 
         if (!controller.signal.aborted) {
           // Default to full-document export for offline/flight audiobook listening;
           // page & next-10-pages slices remain one click away in the side drawer.
           setExportScope('all');
-          setDocScanComplete(true);
-          // Save local recovery backup in IndexedDB so accidental Reset or browser refresh
-          // can restore this exact PDF and reading position in one click.
-          if (!finalDoc.isScanned) {
-            const pdfCopy = rawBytes.slice().buffer;
-            const totalSentences = buildReadingQueue(finalDoc, skipOptions).length;
-            const snap = {
-              name: nextSource.name,
-              size: rawBytes.byteLength,
-              pdfBytes: pdfCopy,
-              sentenceIndex: pendingRestoreIndexRef.current ?? 0,
-              totalSentences,
-              pageNumber: 1,
-              totalPages: finalDoc.pageCount,
-              analyzerMode: requestedAnalyzer,
-              savedAt: Date.now(),
-            };
-            void saveSessionSnapshot(snap).then((ok) => {
-              if (ok) setSavedSession(extractSessionMeta(snap));
-            });
+          const totalSentences = buildReadingQueue(finalDoc, skipOptions).length;
+          let saved = await fileSave;
+          if (!saved || checkpointFailed) saved = await persistFile(finalDoc.pageCount, totalSentences);
+          if (controller.signal.aborted) return;
+          if (!saved) setFallbackWarning(t.sessionSaveFailed);
+          if (failedOcrPages.length) {
+            setFallbackWarning(previous => [previous, t.ocrFailed(failedOcrPages.join(', '))].filter(Boolean).join(' '));
           }
+          setDocScanComplete(true);
         }
       } catch (err) {
         if ((err as Error)?.name !== 'AbortError' && !controller.signal.aborted) {
+          setSource(null);
+          setDoc(null);
           setErrorMessage(err instanceof Error ? err.message : String(err));
           setVoicePrepState('skipped');
           terminatePdfWorker();
@@ -1081,18 +1075,23 @@ export function App() {
           abortRef.current = null;
           setDownloadPercent(null);
           setStatusMessage('');
-          void pdfClientRef.current?.close();
+          // A failed Tesseract initialization can leave its nested worker alive.
+          if (failedOcrPages.length) terminatePdfWorker();
         }
       }
     },
     [
       analyzerMode,
       backend,
-      cacheBytes,
+      rapidoCached,
       clearReadyExportDownload,
       refreshCacheInfo,
       skipOptions,
       speed,
+      t.ocrProgress,
+      t.ocrFailed,
+      t.unsupportedDocument,
+      t.sessionSaveFailed,
       t.heronFallbackNotice,
       t.loadingHeronStatus,
       terminateHeronWorker,
@@ -1117,10 +1116,11 @@ export function App() {
       playerRef.current?.clearDocumentAudio();
       summaryCacheRef.current.clear();
       summaryAttemptedRef.current.clear();
-      setSpeechLangMode('auto');
-      voiceManualRef.current = false;
       prewarmedSourceIdRef.current = null;
-      pendingRestoreIndexRef.current = null;
+      pendingRestore.current = null;
+      lastOcrRef.current = null;
+      const closedSessionId = sessionIdRef.current;
+      sessionIdRef.current = null;
       setResetConfirmOpen(false);
 
       if (keepLocalBackup) {
@@ -1128,7 +1128,7 @@ export function App() {
           setSavedSession(snap ? extractSessionMeta(snap) : null);
         });
       } else {
-        void clearSessionSnapshot();
+        void clearSessionSnapshot(closedSessionId);
         setSavedSession(null);
       }
 
@@ -1157,37 +1157,31 @@ export function App() {
   );
 
   const handleConfirmReset = useCallback(() => {
-    // Save latest reading position synchronously before closing while keeping recovery snapshot!
-    if (source && doc && !doc.isScanned) {
-      void updateSessionProgress({
-        name: source.name,
-        size: source.byteLength ?? 0,
-        sentenceIndex: playerState.currentIndex,
-        totalSentences: readingQueue.length,
-        pageNumber: currentPageNumber,
-        totalPages: doc.pageCount,
-      }).finally(() => {
-        handleCloseDocument(true);
-      });
-      return;
-    }
+    persistCursor(false);
     handleCloseDocument(true);
-  }, [currentPageNumber, doc, handleCloseDocument, playerState.currentIndex, readingQueue.length, source]);
+  }, [handleCloseDocument, persistCursor]);
 
-  const handleRestoreSession = useCallback(async () => {
-    const snap = await loadSessionSnapshot();
-    if (!snap) {
-      setSavedSession(null);
-      return;
-    }
-    pendingRestoreIndexRef.current = snap.sentenceIndex;
+  const restoreSnapshot = (snap: SavedSessionSnapshot) => {
     setAnalyzerMode(snap.analyzerMode);
-    await openDocument(
-      new BufferDocumentSource(snap.name, new Uint8Array(snap.pdfBytes)),
-      snap.analyzerMode,
-      backend,
-    );
-  }, [backend, openDocument]);
+    return openDocument(new BufferDocumentSource(snap.name, new Uint8Array(snap.pdfBytes)), snap.analyzerMode, backend, snap);
+  };
+  const restoreRef = useRef(restoreSnapshot);
+  restoreRef.current = restoreSnapshot;
+  useEffect(() => {
+    let cancelled = false;
+    void loadSessionSnapshot().then(snap => {
+      if (cancelled || openedOnce.current || !snap) return;
+      setSavedSession(extractSessionMeta(snap));
+      if (snap.autoResume !== false) void restoreRef.current(snap);
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  const handleRestoreSession = async () => {
+    const snap = await loadSessionSnapshot();
+    if (snap) await restoreSnapshot(snap);
+    else setSavedSession(null);
+  };
 
   const handleDiscardSession = useCallback(async () => {
     await clearSessionSnapshot();
@@ -1217,7 +1211,7 @@ export function App() {
       e.preventDefault();
       setDragActive(false);
       const file = e.dataTransfer.files?.[0];
-      if (file && file.name.toLowerCase().endsWith('.pdf')) {
+      if (file) {
         void openDocument(new FileDocumentSource(file));
       }
     },
@@ -1280,7 +1274,7 @@ export function App() {
       const pageSlice = readingQueue.filter((item) => item.pageIndex === activePageIdx);
       if (pageSlice.length > 0) {
         targetQueue = pageSlice;
-        exportBaseName = source.name.replace(/\.pdf$/i, '') + `-p${activePageIdx + 1}.pdf`;
+        exportBaseName = source.name.replace(/\.[^.]+$/, '') + `-p${activePageIdx + 1}.${documentExtension(source.name)}`;
       }
     } else if (exportScope === 'next-10') {
       const endPageIdx = Math.min(doc.pageCount - 1, activePageIdx + 9);
@@ -1290,14 +1284,14 @@ export function App() {
       if (rangeSlice.length > 0) {
         targetQueue = rangeSlice;
         exportBaseName =
-          source.name.replace(/\.pdf$/i, '') +
-          `-p${activePageIdx + 1}-${endPageIdx + 1}.pdf`;
+          source.name.replace(/\.[^.]+$/, '') +
+          `-p${activePageIdx + 1}-${endPageIdx + 1}.${documentExtension(source.name)}`;
       }
     } else if (exportScope === 'from-current' && playerState.currentIndex > 0) {
       const restSlice = readingQueue.slice(playerState.currentIndex);
       if (restSlice.length > 0) {
         targetQueue = restSlice;
-        exportBaseName = source.name.replace(/\.pdf$/i, '') + `-s${playerState.currentIndex + 1}.pdf`;
+        exportBaseName = source.name.replace(/\.[^.]+$/, '') + `-s${playerState.currentIndex + 1}.${documentExtension(source.name)}`;
       }
     }
 
@@ -1320,27 +1314,12 @@ export function App() {
     );
     const navMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
     const cores = navigator.hardwareConcurrency || 4;
-    const isHeavyModel = isRapidoVoice(voice);
-    const targetPoolSize = isHeavyModel
-      ? navMem !== undefined && navMem < 8
-        ? 1
-        : Math.min(2, Math.max(1, Math.floor(cores / 4)))
-      : navMem !== undefined && navMem < 4
-        ? 1
-        : cores >= 6 && (navMem === undefined || navMem >= 8)
-          ? 3
-          : cores >= 4
-            ? 2
-            : 1;
+    const targetPoolSize = navMem !== undefined && navMem < 8 ? 1 : Math.min(2, Math.max(1, Math.floor(cores / 4)));
     const actualPoolSize =
       uncachedCount <= 1 ? 1 : Math.min(targetPoolSize, Math.max(1, Math.ceil(uncachedCount / 2)));
 
     const createExportEngine = (): TtsEngine =>
-      isRapidoVoice(voice)
-        ? new RapidoTtsEngine(() => createRapidoWorkerClient(), 'wasm', 1)
-        : isKokoroVoice(voice)
-          ? new KokoroTtsEngine(() => createKokoroWorkerClient(), 'wasm')
-          : new SupertonicTtsEngine(() => createSupertonicWorkerClient(), 'wasm', 1);
+      new RapidoTtsEngine(createRapidoWorkerClient, 'wasm', 1);
 
     const exportPrimary = createExportEngine();
     const extraEngines: TtsEngine[] = [];
@@ -1351,13 +1330,13 @@ export function App() {
     try {
       const result = await exportReadingQueueAudio({
         queue: targetQueue,
-        lang: speechLang,
+        lang: 'pt',
         voice,
         engine: exportPrimary,
         extraEngines,
         encoder,
         getCachedClip: (id, text) => player.getCachedClip(id, text),
-        batchMaxChars: isRapidoVoice(voice) ? 165 : isKokoroVoice(voice) ? 170 : 230,
+        batchMaxChars: 165,
         isPlaybackActive: () => playerRef.current?.isPlayingOrBuffering() ?? false,
         preferMp3: true,
         signal: controller.signal,
@@ -1402,7 +1381,6 @@ export function App() {
     readingQueue,
     refreshCacheInfo,
     source,
-    speechLang,
     t,
     triggerEphemeralDownload,
     voice,
@@ -1432,11 +1410,11 @@ export function App() {
     (nextBackend: ExecutionBackend) => {
       setBackend(nextBackend);
       disposePlayer();
-      if (source && analyzerMode === 'heron') {
+      if (source && isPdf && analyzerMode === 'heron') {
         void openDocument(source, analyzerMode, nextBackend);
       }
     },
-    [analyzerMode, disposePlayer, openDocument, source],
+    [analyzerMode, disposePlayer, isPdf, openDocument, source],
   );
 
   const voiceEngineLoaded = Boolean(
@@ -1607,7 +1585,7 @@ export function App() {
                     {t.streamingPagesChip(doc.processedPages, doc.pageCount, doc.language)}
                   </>
                 ) : (
-                  t.readyPages(doc.pageCount, doc.language, doc.analyzerUsed)
+                  isPdf ? t.readyPages(doc.pageCount, doc.language, doc.analyzerUsed) : documentExtension(source?.name ?? '').toUpperCase()
                 )}
               </span>
             </>
@@ -1695,6 +1673,7 @@ export function App() {
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         hasDocument={Boolean(source)}
+        isPdf={isPdf}
         isDocumentReady={isDocumentReady}
         isScannedDoc={Boolean(doc?.isScanned)}
         isExportingAudio={Boolean(exportProgress)}
@@ -1707,9 +1686,6 @@ export function App() {
         backend={backend}
         fontSizePx={fontSizePx}
         voice={voice}
-        speechLang={speechLang}
-        speechLangMode={speechLangMode}
-        detectedDocLang={detectedDocLang}
         theme={theme}
         uiLang={uiLang}
         activeSummarizerId={activeSummarizerId}
@@ -1729,11 +1705,7 @@ export function App() {
         onAnalyzerChange={handleAnalyzerChange}
         onBackendChange={handleBackendChange}
         onFontSizeChange={setFontSizePx}
-        onVoiceChange={(nextVoice) => {
-          voiceManualRef.current = true;
-          setVoice(nextVoice);
-        }}
-        onSpeechLangModeChange={setSpeechLangMode}
+        onVoiceChange={setVoice}
         onThemeChange={setTheme}
         onUiLangChange={setUiLang}
         onToggleVlmOptIn={() => {
@@ -1870,7 +1842,7 @@ export function App() {
                     {t.choosePdf}
                     <input
                       type="file"
-                      accept="application/pdf,.pdf"
+                      accept={acceptedDocuments}
                       hidden
                       data-testid="file-input"
                       onChange={(e) => {

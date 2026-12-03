@@ -4,13 +4,13 @@
  * Performance optimizations:
  * 1. Reuses already-streamed WAV clips from `SynthesisQueue` in 0 ms.
  * 2. Batches consecutive uncached sentences up to `batchMaxChars` (~170 chars)
- *    into single ONNX forward passes within Kokoro's sweet-spot attention window.
+ *    into single ONNX forward passes within the synthesis length limit.
  * 3. Supports a multi-worker TTS engine pool (`extraEngines`) combined with
  *    pipelined MP3/WAV encoding so TTS synthesis and WebCodecs/mediabunny MP3
  *    encoding run concurrently while preserving exact reading order.
  */
 
-import { SUPERTONIC_MODEL } from '../config.ts';
+import { RAPIDO_MODEL } from '../config.ts';
 import type { SynthesizedClip } from '../tts/synthesis-queue.ts';
 import type { ReadingQueueItem, TtsEngine } from '../tts/types.ts';
 import { extractInt16FromWav, float32ToInt16 } from '../wav.ts';
@@ -203,7 +203,7 @@ export async function exportReadingQueueAudio(
   const sampleRate: number =
     firstCached?.sampleRate ??
     engine.sampleRateForVoice?.(voice) ??
-    SUPERTONIC_MODEL.sampleRate;
+    RAPIDO_MODEL.sampleRate;
 
   const batches = buildExportBatches(queue, getCachedClip, batchMaxChars);
   // Keep only un-encoded Int16 chunks (or chunk 0 until MP3 encoding is verified healthy)

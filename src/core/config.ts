@@ -38,35 +38,6 @@ export const HERON_MODELS = {
   },
 } as const satisfies Record<string, ModelSpec>;
 
-export const SUPERTONIC_MODEL = {
-  repoId: 'open-world-group/Supertonic-3-ONNX',
-  upstreamRepoId: 'Supertone/supertonic-3',
-  license: 'BigScience Open RAIL-M',
-  sampleRate: 44_100,
-  voices: ['F1', 'F2', 'F3', 'F4', 'F5', 'M1', 'M2', 'M3', 'M4', 'M5'] as const,
-  approxBytes: {
-    webgpuFp16: 200_500_000,
-    wasmMixedQ8: 207_500_000,
-  },
-} as const;
-
-export const KOKORO_MODEL = {
-  repoId: 'onnx-community/Kokoro-82M-v1.0-ONNX-timestamped',
-  upstreamRepoId: 'hexgrad/Kokoro-82M',
-  license: 'Apache-2.0',
-  sampleRate: 24_000,
-  files: {
-    // Verified in Chromium 141: q8 (model_quantized.onnx) exhibits elevated high-frequency static
-    // (ZCR 0.20-0.24), whereas q8f16 (~86 MB) and fp16 (~163 MB) produce clean natural audio.
-    webgpu: 'onnx/model_fp16.onnx',
-    wasm: 'onnx/model_q8f16.onnx',
-  },
-  approxBytes: {
-    webgpuFp16: 163_200_000,
-    wasmQ8f16: 86_100_000,
-  },
-} as const;
-
 export const RAPIDO_MODEL = {
   repoId: 'Phoonnx/phoonnx-rapido',
   upstreamRepoId: 'edwixx/rapido-tts',

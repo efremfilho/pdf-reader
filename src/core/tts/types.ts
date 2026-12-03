@@ -1,8 +1,4 @@
-/**
- * DOM-free TTS engine and reading-queue types.
- * Implemented by Supertonic 3 (default, 31 langs) and Kokoro (Stage 5, EN with
- * native token timestamps).
- */
+/** Speech synthesis and reading queue types. */
 
 import type { BlockType, WordSpan } from '../types.ts';
 import type { ProgressPayload } from '../worker-protocol.ts';
@@ -34,7 +30,7 @@ export interface TtsSynthesisResult {
   durationSec: number;
   synthMs: number;
   rtf: number;
-  /** Native engine word timestamps when available (e.g. Kokoro timestamped). */
+  /** Native engine word timestamps when available. */
   wordTimings?: WordTiming[];
 }
 
@@ -58,6 +54,9 @@ export type VisualReadMode = 'summary' | 'caption' | 'skip';
 export interface SkipOptions {
   skipFootnotes: boolean;
   skipCitations: boolean;
+  skipParentheses: boolean;
+  skipBrackets: boolean;
+  skipBraces: boolean;
   skipUrls: boolean;
   skipFormulas: boolean;
   visualsMode: VisualReadMode;
@@ -66,6 +65,9 @@ export interface SkipOptions {
 export const DEFAULT_SKIP_OPTIONS: SkipOptions = {
   skipFootnotes: true,
   skipCitations: true,
+  skipParentheses: false,
+  skipBrackets: false,
+  skipBraces: false,
   skipUrls: true,
   skipFormulas: false,
   visualsMode: 'summary',

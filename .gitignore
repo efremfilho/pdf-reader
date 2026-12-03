@@ -3,6 +3,8 @@ dist/
 public/ort/
 public/ort-tf/
 public/mp3/
+public/ocr/
+public/officeparser.browser.js
 fixtures/local/
 test-results/
 playwright-report/

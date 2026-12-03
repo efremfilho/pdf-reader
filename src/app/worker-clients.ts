@@ -5,9 +5,7 @@
 
 import type { PdfExtractionAdapter } from '../core/document-pipeline.ts';
 import type { AudioEncoderAdapter } from '../core/export/audio-exporter.ts';
-import type { KokoroWorkerAdapter } from '../core/tts/kokoro-engine.ts';
 import type { RapidoWorkerAdapter } from '../core/tts/rapido-engine.ts';
-import type { SupertonicWorkerAdapter } from '../core/tts/supertonic-engine.ts';
 import type { BBox, PageExtract } from '../core/types.ts';
 import type { VlmWorkerAdapter } from '../core/visual/vlm-summarizer.ts';
 import type {
@@ -136,14 +134,15 @@ export function createPdfWorkerClient(): PdfExtractionAdapter & { terminate(): v
       return res.pageCount;
     },
 
-    async extractPage(pageNumber = 1, scale = 2.0, includePng = true): Promise<PageExtract> {
+    async extractPage(pageNumber = 1, scale = 2.0, includePng = true, onOcrProgress?: (percent: number) => void): Promise<PageExtract> {
       const res = await rpc.call({
         id: makeId(),
         type: 'pdf:extract-page',
         pageNumber,
         scale,
         includePng,
-      });
+        ocrAssetUrl: onOcrProgress ? new URL('ocr/', getAppBaseUrl()).href : undefined,
+      }, [], progress => onOcrProgress?.(progress.percent ?? 0));
       if (res.type !== 'pdf:page-extracted') {
         throw new Error('Unexpected response to pdf:extract-page');
       }
@@ -152,7 +151,8 @@ export function createPdfWorkerClient(): PdfExtractionAdapter & { terminate(): v
         width: res.width,
         height: res.height,
         textItems: res.textItems,
-        renderScale: scale,
+        ocrStatus: res.ocrStatus,
+        renderScale: res.imageWidth / res.width,
         imageWidth: res.imageWidth,
         imageHeight: res.imageHeight,
         rgba: new Uint8ClampedArray(res.rgba),
@@ -237,107 +237,6 @@ export function createHeronWorkerClient() {
   };
 }
 
-export function createSupertonicWorkerClient(): SupertonicWorkerAdapter {
-  const rpc = new RpcWorker<TtsWorkerRequest, TtsWorkerResponse>(
-    () =>
-      new Worker(new URL('../core/workers/supertonic.worker.ts', import.meta.url), {
-        type: 'module',
-      }),
-  );
-  return {
-    async init(backend: 'webgpu' | 'wasm', onProgress?: (p: ProgressPayload) => void) {
-      const res = await rpc.call(
-        { id: makeId(), type: 'tts:init', backend, appBaseUrl: getAppBaseUrl() },
-        [],
-        onProgress,
-      );
-      if (res.type !== 'tts:ready') {
-        throw new Error('Unexpected response to tts:init');
-      }
-      return {
-        actualBackend: res.actualBackend,
-        dtypeDescription: res.dtypeDescription,
-        downloadBytes: res.downloadBytes,
-        loadMs: res.loadMs,
-      };
-    },
-    async synthesize(text: string, lang: string, voice = 'F1', numInferenceSteps = 4) {
-      const res = await rpc.call({
-        id: makeId(),
-        type: 'tts:synthesize',
-        text,
-        lang,
-        voice,
-        numInferenceSteps,
-        speed: 1.0,
-      });
-      if (res.type !== 'tts:audio') {
-        throw new Error('Unexpected response to tts:synthesize');
-      }
-      return {
-        pcm: new Float32Array(res.pcm),
-        sampleRate: res.sampleRate,
-        audioDurationSec: res.audioDurationSec,
-        synthMs: res.synthMs,
-        rtf: res.rtf,
-        wordTimings: res.wordTimings,
-      };
-    },
-    cancelPending: () => rpc.fireAndForget({ id: makeId(), type: 'tts:cancel-pending' }),
-    terminate: () => rpc.terminate(),
-  };
-}
-
-export function createKokoroWorkerClient(): KokoroWorkerAdapter {
-  const rpc = new RpcWorker<TtsWorkerRequest, TtsWorkerResponse>(
-    () =>
-      new Worker(new URL('../core/workers/kokoro.worker.ts', import.meta.url), {
-        type: 'module',
-      }),
-  );
-  return {
-    async init(backend: 'webgpu' | 'wasm', onProgress?: (p: ProgressPayload) => void) {
-      const res = await rpc.call(
-        { id: makeId(), type: 'tts:init', backend, appBaseUrl: getAppBaseUrl() },
-        [],
-        onProgress,
-      );
-      if (res.type !== 'tts:ready') {
-        throw new Error('Unexpected response to Kokoro tts:init');
-      }
-      return {
-        actualBackend: res.actualBackend,
-        dtypeDescription: res.dtypeDescription,
-        downloadBytes: res.downloadBytes,
-        loadMs: res.loadMs,
-      };
-    },
-    async synthesize(text: string, lang: string, voice = 'af_heart') {
-      const res = await rpc.call({
-        id: makeId(),
-        type: 'tts:synthesize',
-        text,
-        lang,
-        voice,
-        speed: 1.0,
-      });
-      if (res.type !== 'tts:audio') {
-        throw new Error('Unexpected response to Kokoro tts:synthesize');
-      }
-      return {
-        pcm: new Float32Array(res.pcm),
-        sampleRate: res.sampleRate,
-        audioDurationSec: res.audioDurationSec,
-        synthMs: res.synthMs,
-        rtf: res.rtf,
-        wordTimings: res.wordTimings,
-      };
-    },
-    cancelPending: () => rpc.fireAndForget({ id: makeId(), type: 'tts:cancel-pending' }),
-    terminate: () => rpc.terminate(),
-  };
-}
-
 export function createRapidoWorkerClient(): RapidoWorkerAdapter {
   const rpc = new RpcWorker<TtsWorkerRequest, TtsWorkerResponse>(
     () =>
@@ -362,7 +261,7 @@ export function createRapidoWorkerClient(): RapidoWorkerAdapter {
         loadMs: res.loadMs,
       };
     },
-    async synthesize(text: string, lang: string, voice = '0', numInferenceSteps = 4) {
+    async synthesize(text: string, lang: string, voice = '1', numInferenceSteps = 4) {
       const res = await rpc.call({
         id: makeId(),
         type: 'tts:synthesize',

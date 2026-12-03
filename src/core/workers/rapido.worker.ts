@@ -460,7 +460,7 @@ async function handleRequest(req: TtsWorkerRequest, enqueuedEpoch: number): Prom
       }
 
       const t0 = performance.now();
-      const speakerId = Math.max(0, Math.min(41, Number.parseInt(req.voice, 10) || 0));
+      const speakerId = req.voice === '2' ? 2 : 1;
       const steps = Math.max(4, Math.min(8, req.numInferenceSteps ?? 4));
       const normalized = normalizePtBrForRapido(req.text);
       const chunks = chunkNormalizedRapidoText(normalized, 175);

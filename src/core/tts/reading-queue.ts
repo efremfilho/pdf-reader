@@ -18,6 +18,46 @@ const URL_RE = /\b(?:https?:\/\/|www\.)[^\s)\]>]+/gi;
 const CHARS_PER_SEC_1X = 14.5;
 
 export function sanitizeSpokenText(text: string, skip: SkipOptions): string {
+  return cleanSpokenText(maskDelimiters(text, skip), skip);
+}
+
+// Keep character offsets intact so a pair spanning two sentences can be
+// removed from speech while each sentence still points at its original text.
+function maskDelimiters(text: string, skip: SkipOptions): string {
+  if (!skip.skipParentheses && !skip.skipBrackets && !skip.skipBraces) return text;
+  const enabled: Record<string, boolean> = {
+    '(': skip.skipParentheses, '[': skip.skipBrackets, '{': skip.skipBraces,
+  };
+  const opener: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
+  const stack: number[] = [];
+  const ranges: Array<[number, number]> = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch in enabled) stack.push(i);
+    if (!(ch in opener)) continue;
+    const start = stack.at(-1);
+    if (start === undefined || text[start] !== opener[ch]) {
+      stack.length = 0;
+      continue;
+    }
+    stack.pop();
+    if (enabled[text[start]!]) {
+      while (ranges.length && ranges[ranges.length - 1]![0] > start) ranges.pop();
+      ranges.push([start, i + 1]);
+    }
+  }
+  if (!ranges.length) return text;
+  const parts: string[] = [];
+  let offset = 0;
+  for (const [start, end] of ranges) {
+    parts.push(text.slice(offset, start), ' '.repeat(end - start));
+    offset = end;
+  }
+  parts.push(text.slice(offset));
+  return parts.join('');
+}
+
+function cleanSpokenText(text: string, skip: SkipOptions): string {
   let out = text;
 
   if (skip.skipUrls) {
@@ -92,10 +132,16 @@ export function buildReadingQueue(doc: Doc, skip: SkipOptions): ReadingQueueItem
   let tableCounter = 0;
   let figureCounter = 0;
 
-  for (const block of doc.blocks) {
-    if (block.type === 'footnote' && skip.skipFootnotes) continue;
-    if (block.type === 'formula' && skip.skipFormulas) continue;
-
+  const skipDelimiters = skip.skipParentheses || skip.skipBrackets || skip.skipBraces;
+  const spokenBlocks = doc.blocks.filter(block =>
+    !(block.type === 'footnote' && skip.skipFootnotes) && !(block.type === 'formula' && skip.skipFormulas)
+  );
+  const mask = skipDelimiters
+    ? maskDelimiters(spokenBlocks.filter(b => b.type !== 'table' && b.type !== 'figure')
+        .flatMap(b => b.sentences.map(sentence => sentence.displayText)).join(' '), skip)
+    : null;
+  let offset = 0;
+  for (const block of spokenBlocks) {
     if (block.type === 'table' || block.type === 'figure') {
       if (block.type === 'table') tableCounter++;
       else figureCounter++;
@@ -128,7 +174,10 @@ export function buildReadingQueue(doc: Doc, skip: SkipOptions): ReadingQueueItem
     }
 
     for (const sentence of block.sentences) {
-      const spokenText = sanitizeSpokenText(sentence.displayText, skip);
+      const end = offset + sentence.displayText.length;
+      const visibleSpeech = mask?.slice(offset, end) ?? sentence.displayText;
+      const spokenText = cleanSpokenText(visibleSpeech, skip);
+      offset = end + 1;
       if (!spokenText || !/[\p{L}\p{N}]/u.test(spokenText)) continue;
 
       queue.push({
@@ -139,7 +188,7 @@ export function buildReadingQueue(doc: Doc, skip: SkipOptions): ReadingQueueItem
         sentenceId: sentence.id,
         displayText: sentence.displayText,
         spokenText,
-        displayWords: sentence.words,
+        displayWords: mask ? sentence.words.filter(w => visibleSpeech.slice(w.charStart, w.charEnd).trim()) : sentence.words,
         estimatedDurationSec: estimateSentenceDuration1x(spokenText),
       });
     }

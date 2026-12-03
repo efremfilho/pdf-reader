@@ -28,6 +28,6 @@ export function computePauseAfterMs(queue: ReadingQueueItem[], index: number): n
  */
 export function buildExportFilename(sourceName: string, ext: 'md' | 'mp3' | 'wav'): string {
   const trimmed = sourceName.trim() || 'document';
-  const base = trimmed.replace(/\.pdf$/i, '').replace(/[/\\:*?"<>|]+/g, '-').trim() || 'document';
+  const base = trimmed.replace(/\.[^.]+$/i, '').replace(/[/\\:*?"<>|]+/g, '-').trim() || 'document';
   return `${base}.${ext}`;
 }

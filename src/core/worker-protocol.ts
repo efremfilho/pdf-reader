@@ -28,6 +28,7 @@ export type PdfWorkerRequest =
       pageNumber: number;
       scale: number;
       includePng?: boolean;
+      ocrAssetUrl?: string;
     }
   | {
       id: number;
@@ -42,6 +43,7 @@ export type PdfWorkerRequest =
     };
 
 export type PdfWorkerResponse =
+  | { id: number; idRef: number; type: 'progress'; progress: ProgressPayload }
   | {
       id: number;
       type: 'pdf:opened';
@@ -55,6 +57,7 @@ export type PdfWorkerResponse =
       width: number;
       height: number;
       textItems: PdfTextItem[];
+      ocrStatus?: 'recognized' | 'failed';
       imageWidth: number;
       imageHeight: number;
       rgba: ArrayBuffer;
@@ -131,7 +134,7 @@ export type LayoutWorkerResponse =
       message: string;
     };
 
-/* ---------- TTS (Supertonic 3) Worker Protocol ---------- */
+/* ---------- TTS (Rápido) Worker Protocol ---------- */
 
 export type TtsWorkerRequest =
   | {

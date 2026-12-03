@@ -118,8 +118,8 @@ test('Side drawer, mobile docked PlayerBar, centered scan-to-audio loader, About
   // Voice & auto-detected language live in the Side Drawer; its tooltip jumps to #about-voices!
   await page.getByTestId('menu-toggle').click();
   await expect(page.getByTestId('focus-mode-toggle')).toHaveCount(0);
-  await expect(page.getByTestId('speech-lang-select')).toHaveValue('auto');
-  await expect(page.getByTestId('speech-lang-select').locator('option[value="auto"]')).toContainText('Auto (PT)');
+  await expect(page.getByTestId('voice-select').locator('option')).toHaveText(['Marina', 'Bruno']);
+  await expect(page.getByTestId('voice-select')).toHaveValue('rapido:1');
   await expect(page.getByTestId('tab-layout')).toBeEnabled();
   await expect(page.getByTestId('copy-markdown')).toBeEnabled();
   await expect(page.getByTestId('download-md')).toBeEnabled();

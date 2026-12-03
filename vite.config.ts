@@ -57,6 +57,28 @@ function copyOnnxRuntimeAssets(): Plugin {
 
   return {
     name: 'copy-onnxruntime-assets',
+    configResolved() {
+      // Vite indexes public files before configureServer. Copy the classic
+      // browser bundle here so it is also served on the first dev startup.
+      fs.copyFileSync(
+        path.resolve(__dirname, 'node_modules/@jose.espana/docstream/dist/officeparser.browser.js'),
+        path.resolve(__dirname, 'public/officeparser.browser.js'),
+      );
+      // Only the selected LSTM runtime and Portuguese model are fetched at OCR time.
+      const ocrDir = path.resolve(__dirname, 'public/ocr');
+      fs.mkdirSync(ocrDir, { recursive: true });
+      for (const asset of [
+        'tesseract.js/dist/worker.min.js',
+        'tesseract.js/dist/worker.min.js.LICENSE.txt',
+        'tesseract.js/LICENSE.md',
+        'tesseract.js-core/LICENSE',
+        'tesseract.js-core/tesseract-core-lstm.wasm.js',
+        'tesseract.js-core/tesseract-core-simd-lstm.wasm.js',
+        '@tesseract.js-data/por/4.0.0_best_int/por.traineddata.gz',
+      ]) {
+        fs.copyFileSync(path.resolve(__dirname, 'node_modules', asset), path.join(ocrDir, path.basename(asset)));
+      }
+    },
     buildStart() {
       sync();
     },
@@ -137,6 +159,8 @@ export default defineConfig({
     format: 'es',
   },
   optimizeDeps: {
+    // These are loaded inside a worker. Discovering them mid-scan would reload the dev page.
+    include: ['pdfjs-dist/legacy/build/pdf.mjs', 'tesseract.js'],
     exclude: ['onnxruntime-web', '@huggingface/transformers'],
   },
   build: {

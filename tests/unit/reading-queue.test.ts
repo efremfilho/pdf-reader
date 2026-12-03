@@ -109,6 +109,7 @@ describe('reading-queue & skip filters', () => {
 
     // Skip visuals + formulas + include footnotes
     const opts: SkipOptions = {
+      ...DEFAULT_SKIP_OPTIONS,
       skipFootnotes: false,
       skipCitations: true,
       skipUrls: true,
@@ -119,6 +120,21 @@ describe('reading-queue & skip filters', () => {
     expect(qFiltered.some((q) => q.blockType === 'table' || q.blockType === 'figure')).toBe(false);
     expect(qFiltered.some((q) => q.blockType === 'formula')).toBe(false);
     expect(qFiltered.some((q) => q.blockType === 'footnote')).toBe(true);
+  });
+
+  it('skips selected balanced delimiters across sentences and preserves visible words', () => {
+    const doc = makeDoc();
+    const block = doc.blocks[0]!;
+    doc.blocks = [block];
+    block.text = 'Antes (texto [dentro]. Ainda aqui.) Depois {fim} [aberto.';
+    block.sentences = splitSentences(block.text, 'pt', block.id);
+    const items = buildReadingQueue(doc, { ...DEFAULT_SKIP_OPTIONS, skipParentheses: true, skipBraces: true });
+    expect(items.map(item => item.spokenText).join(' ')).toBe('Antes Depois [aberto.');
+    expect(items.map(item => item.displayText).join(' ')).toContain('[dentro]');
+    expect(items.flatMap(item => item.displayWords.map(word => word.text))).not.toContain('dentro');
+    const options = { ...DEFAULT_SKIP_OPTIONS, skipCitations: false, skipBrackets: true };
+    expect(sanitizeSpokenText('(um) [dois {três}] {quatro} [5]', options)).toBe('(um) {quatro}');
+    expect(sanitizeSpokenText('(um) [dois] {três}', DEFAULT_SKIP_OPTIONS)).toBe('(um) [dois] {três}');
   });
 
   it('computes elapsed and remaining time scaled by playback speed', () => {
@@ -183,5 +199,29 @@ describe('reading-queue & skip filters', () => {
 
     sq.clearAll();
     expect(evicted.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('resumes a ready sentence when synthesis of the following one exceeds the wait budget', async () => {
+    const items = buildReadingQueue(makeDoc(), DEFAULT_SKIP_OPTIONS).slice(0, 2);
+    let finishSecond!: () => void;
+    const second = new Promise<void>((resolve) => { finishSecond = resolve; });
+    const sq = new SynthesisQueue({
+      id: 'mock',
+      async load() {},
+      voices: () => [],
+      async synthesize(text) {
+        if (text === items[1]!.spokenText) await second;
+        return { pcm: new Float32Array(8000), sampleRate: 8000, durationSec: 1, synthMs: 5, rtf: 0.005 };
+      },
+      dispose() {},
+    });
+    sq.setQueue(items, 'pt', 'rapido:1');
+    const clip = await sq.waitForBufferCushion(0, 10, 2, undefined, undefined, 20);
+    expect(clip.sentenceId).toBe(items[0]!.sentenceId);
+    expect(sq.getBufferedAheadStats(0, true).count).toBe(1);
+    finishSecond();
+    await sq.ensureAt(1);
+    expect(sq.getBufferedAheadStats(0, true).count).toBe(2);
+    sq.clearAll();
   });
 });

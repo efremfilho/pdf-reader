@@ -11,12 +11,14 @@ import type {
   LayoutAnalyzer,
   LayoutRegion,
   PageExtract,
+  OcrPages,
+  PdfTextItem,
 } from './types.ts';
 import { assembleDocument, type RegionCropper } from './layout/pipeline.ts';
 
 export interface PdfExtractionAdapter {
   open(bytes: Uint8Array): Promise<number>;
-  extractPage(pageNumber: number, scale: number, includePng: boolean): Promise<PageExtract>;
+  extractPage(pageNumber: number, scale: number, includePng: boolean, onOcrProgress?: (percent: number) => void): Promise<PageExtract>;
   cropRegions(
     pageNumber: number,
     scale: number,
@@ -36,6 +38,12 @@ export interface DocumentPipelineOptions {
   includePagePng?: boolean;
   /** Skip intermediate O(N^2) document re-assemblies when waiting for full document scan upfront. */
   deferFinalAssembly?: boolean;
+  ocr?: {
+    pages: OcrPages;
+    onRecognized: (pageNumber: number, items: PdfTextItem[]) => Promise<void>;
+    onProgress: (pageNumber: number, total: number, percent: number) => void;
+    onError: (pageNumber: number) => void;
+  };
   signal?: AbortSignal;
 }
 
@@ -91,8 +99,20 @@ export async function runIncrementalDocumentPipeline(
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
       callbacks.onStatus?.(`Extracting page ${pageNumber} of ${pageCount}…`);
-      const extracted = await pdf.extractPage(pageNumber, effectiveScale, effectiveIncludePng);
+      const ocr = options.ocr;
+      const cached = ocr?.pages[pageNumber];
+      const extracted = await pdf.extractPage(pageNumber, effectiveScale, effectiveIncludePng,
+        ocr && !cached ? percent => ocr.onProgress(pageNumber, pageCount, percent) : undefined,
+      );
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+
+      if (cached) extracted.textItems = cached;
+      if (ocr && extracted.ocrStatus === 'recognized') {
+        ocr.pages[pageNumber] = extracted.textItems;
+        await ocr.onRecognized(pageNumber, extracted.textItems);
+        signal?.throwIfAborted();
+      }
+      if (extracted.ocrStatus === 'failed') ocr?.onError(pageNumber);
 
       callbacks.onStatus?.(`Analyzing layout on page ${pageNumber} of ${pageCount}…`);
       pages.push(extracted);
@@ -115,16 +135,11 @@ export async function runIncrementalDocumentPipeline(
       extracted.rgba = undefined;
       callbacks.onPageProgress?.(pageNumber, pageCount);
 
-      const scannedStop =
-        pages.reduce((sum, p) => sum + p.textItems.reduce((s, it) => s + it.text.trim().length, 0), 0) < 20 &&
-        pageNumber >= Math.min(pageCount, 3);
-
       const now = performance.now();
       const shouldEmit = deferFinalAssembly
-        ? pageNumber === pageCount || scannedStop
+        ? pageNumber === pageCount
         : pageNumber <= 2 ||
           pageNumber === pageCount ||
-          scannedStop ||
           now - lastEmitTime >= 500;
 
       if (shouldEmit) {
@@ -137,10 +152,6 @@ export async function runIncrementalDocumentPipeline(
         );
         lastEmitTime = performance.now();
         callbacks.onPageReady(latestDoc);
-
-        if (latestDoc.isScanned && pageNumber >= Math.min(pageCount, 3)) {
-          break;
-        }
       }
     }
   } finally {

@@ -5,6 +5,7 @@
  * structured `Doc` model + `PageLayoutDebug[]` for the Layout overlay view.
  */
 
+import { hasReadablePdfText } from '../types.ts';
 import {
   dehyphenateLines,
   detectLanguage,
@@ -245,11 +246,7 @@ export async function assembleDocument(
   cropper?: RegionCropper,
 ): Promise<Doc> {
   // Scanned / image-only PDF detection.
-  const totalTextChars = pages.reduce(
-    (sum, p) => sum + p.textItems.reduce((s, it) => s + it.text.trim().length, 0),
-    0,
-  );
-  if (pages.length > 0 && totalTextChars < 20) {
+  if (pages.length > 0 && !pages.some(page => hasReadablePdfText(page.textItems))) {
     const pagesDebug: PageLayoutDebug[] = pages.map((p, idx) => ({
       pageIndex: p.pageIndex,
       width: p.width,

@@ -91,7 +91,7 @@ describe('Rápido PT-BR text frontend & native word layout', () => {
     }));
 
     const sq = new SynthesisQueue(mockEngine);
-    sq.setQueue(items, 'pt', 'rapido:0');
+    sq.setQueue(items, 'pt', 'rapido:1');
     await sq.prebufferRange(0, 2, 10);
 
     // While idle (includeCurrent = true): 2 clips (2.0s) ready
@@ -161,7 +161,7 @@ describe('Rápido PT-BR text frontend & native word layout', () => {
     }));
 
     const sq = new SynthesisQueue(engine, {}, 10);
-    sq.setQueue(items, 'pt', 'rapido:0');
+    sq.setQueue(items, 'pt', 'rapido:1');
     await sq.prebufferRange(0, 4, 10);
 
     // Both primary (slot 0, webgpu) and helper (slot 1, wasm) synthesized items in parallel!

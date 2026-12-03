@@ -21,7 +21,7 @@ test('Stage 2 WASM reading smoke test: play audio, sentence & word Custom Highli
 }) => {
   const unexpectedRequests: string[] = [];
   const externalScriptsOrWasm: string[] = [];
-  const voiceBinRequests: string[] = [];
+  const decoderRequests: string[] = [];
   const consoleErrors: string[] = [];
 
   page.on('console', (msg) => {
@@ -30,8 +30,8 @@ test('Stage 2 WASM reading smoke test: play audio, sentence & word Custom Highli
   page.on('pageerror', (err) => consoleErrors.push(err.message));
   page.on('request', (req) => {
     const url = req.url();
-    if (url.includes('/voices/') && url.endsWith('.bin')) {
-      voiceBinRequests.push(url);
+    if (url.endsWith('/decoder.onnx')) {
+      decoderRequests.push(url);
     }
     if (!isAllowedUrl(url)) unexpectedRequests.push(`${req.resourceType()} ${url}`);
     if (
@@ -47,7 +47,7 @@ test('Stage 2 WASM reading smoke test: play audio, sentence & word Custom Highli
   await page.setViewportSize({ width: 360, height: 800 });
   await page.goto('/');
 
-  // Use Heuristic layout for fast document open so the smoke test focuses cleanly on Supertonic 3 WASM reading.
+  // Use Heuristic layout for fast document open so the smoke test focuses cleanly on Rápido WASM reading.
   await page.getByTestId('empty-analyzer-select').selectOption('heuristic');
   await page.getByTestId('sample-en-2col').click();
   await expect(page.getByTestId('reader-view')).toBeVisible({ timeout: 30_000 });
@@ -63,7 +63,7 @@ test('Stage 2 WASM reading smoke test: play audio, sentence & word Custom Highli
   await page.getByTestId('skip-visuals-mode').selectOption('summary');
   await page.getByTestId('player-skip-btn').click();
 
-  // Start playback (downloads Supertonic 3 mixed q8/fp32 on WASM and plays sentence 1).
+  // Start playback (downloads Rápido on WASM and plays sentence 1).
   await page.getByTestId('player-play-pause').click();
   await expect(page.getByTestId('player-play-pause')).toHaveText('⏸', { timeout: 280_000 });
 
@@ -143,8 +143,8 @@ test('Stage 2 WASM reading smoke test: play audio, sentence & word Custom Highli
   expect(storageCheck.ssKeys).toEqual([]);
   expect(storageCheck.dbNames).toEqual([]);
   expect(storageCheck.docUrlsInCache).toEqual([]);
-  // Voice embedding `F1.bin` must be fetched ONCE and cached in memory/Cache Storage (never per sentence!).
-  expect(voiceBinRequests.length).toBeLessThanOrEqual(1);
+  // The speech decoder must be fetched ONCE and cached in memory/Cache Storage (never per sentence!).
+  expect(decoderRequests.length).toBeLessThanOrEqual(1);
   expect(externalScriptsOrWasm).toEqual([]);
   expect(unexpectedRequests).toEqual([]);
   expect(consoleErrors).toEqual([]);

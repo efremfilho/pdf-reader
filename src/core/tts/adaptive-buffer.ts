@@ -100,8 +100,8 @@ export class AdaptiveBufferAdvisor {
 
     if (loadRatio <= 0.75) {
       // Synthesis comfortably outpaces playback -> snappy startup & minimal cushion.
-      prebufferRaw = 14;
-      rebufferRaw = 10;
+      prebufferRaw = this.hasMeasurements() ? Math.ceil(4 * speed) : 14;
+      rebufferRaw = this.hasMeasurements() ? Math.ceil(3 * speed) : 10;
     } else if (loadRatio <= 1.0) {
       // Near real-time -> build healthy margin so small variations never cause stalls.
       prebufferRaw = 18;

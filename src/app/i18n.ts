@@ -24,14 +24,15 @@ const MESSAGES = {
     appTitle: 'PDF Reader',
     privacyHeadline: 'Nothing leaves your computer.',
     privacyDetail:
-      'PDFs, extracted text, and audio stay strictly in browser memory and vanish when you close the document or tab.',
-    dropTitle: 'Drop a PDF here',
-    dropSubtitle: 'or choose a file from your computer',
-    choosePdf: 'Choose PDF',
+      'The browser saves your current document and reading position on this device. Close the document to erase its saved session.',
+    unsupportedDocument: 'Unsupported file format. Choose a file in one of the formats listed below.',
+    dropTitle: 'Drop a document here',
+    dropSubtitle: 'PDF, Word (DOC, DOCX), TXT, Markdown, HTML, RTF, Excel, PowerPoint and OpenDocument',
+    choosePdf: 'Choose document',
     trySample: 'Or try a built-in test PDF:',
     modelsTitle: 'Local AI Models',
     modelsInfo:
-      'Downloaded once from Hugging Face Hub: Layout AI (~69–171 MB), Rápido PT-BR native 48 kHz Brazilian voice (~211 MB, 4 speakers), Supertonic 3 multilingual voice (~200–207 MB), and Kokoro 82M (~86 MB).',
+      'Layout analysis (~69–171 MB) and Rápido speech (~221 MB) are downloaded on first use.',
     webgpuReady: 'WebGPU ready',
     wasmFallback: 'WASM mode (slower than WebGPU)',
     cachedLabel: 'Cached models',
@@ -77,7 +78,7 @@ const MESSAGES = {
     exportAudioWavFallback: 'MP3 encoder unavailable; exported as WAV instead.',
     cancelExport: 'Cancel',
     settings: 'Settings',
-    closeDoc: 'Close PDF',
+    closeDoc: 'Close document',
     closeDocAria: 'Close document',
     themeLabel: 'Theme',
     themeLight: 'Light',
@@ -91,9 +92,11 @@ const MESSAGES = {
       sec >= 1 ? `+${Math.round(sec)}s ready (${count})` : `${count} ready`,
     readyPages: (total: number, lang: string, analyzer: string) =>
       `${total} ${total === 1 ? 'page' : 'pages'} · ${lang.toUpperCase()} · ${analyzer}`,
-    scannedTitle: 'Scanned PDF detected',
+    ocrProgress: (page: number, total: number, percent: number) => `Recognizing text on page ${page} of ${total} · ${percent}%`,
+    ocrFailed: (pages: string) => `OCR could not process the following pages: ${pages}. Reopen the document to retry.`,
+    scannedTitle: 'No readable text found',
     scannedBody:
-      'This PDF does not contain an embedded text layer (it appears to be scanned images). OCR is not supported in this version yet.',
+      'The reader could not extract readable text from these pages.',
     heronFallbackNotice:
       'Docling Heron could not load; switched automatically to the heuristic layout analyzer.',
     footnotesHeading: 'Footnotes',
@@ -111,9 +114,12 @@ const MESSAGES = {
     nextSentence: 'Next sentence',
     speedLabel: 'Speed',
     voiceLabel: 'Voice',
-    speechLangLabel: 'Speech language',
     skipContentLabel: 'Settings',
     readingSettingsTitle: 'Reading settings',
+    skipParentheses: 'Skip text in parentheses ( )',
+    skipBrackets: 'Skip text in square brackets [ ]',
+    skipBraces: 'Skip text in braces { }',
+    sessionSaveFailed: 'Browser storage is unavailable or full. This document could not be saved for reload.',
     skipFootnotes: 'Skip footnotes',
     skipCitations: 'Skip citations [1, 2]',
     skipUrls: 'Skip URLs',
@@ -149,29 +155,21 @@ const MESSAGES = {
     loadingVlmStatus: 'Loading visual summary model (Qwen3.5-0.8B)…',
     // Reset & local recovery
     resetDocBtn: 'Reset',
-    resetDocAria: 'Reset current PDF',
-    resetConfirmTitle: 'Reset current PDF?',
+    resetDocAria: 'Reset current document',
+    resetConfirmTitle: 'Reset current document?',
     resetConfirmBody: (name: string, page: number) =>
       `Close "${name}" (page ${page}) and return to the start screen? A local backup stays saved in your browser so you can restore it in one click if you clicked by mistake.`,
-    resetConfirmAction: 'Reset PDF',
+    resetConfirmAction: 'Reset document',
     resetConfirmCancel: 'Cancel',
-    sessionRestoreTitle: 'Resume previous PDF',
+    sessionRestoreTitle: 'Resume previous document',
     sessionRestoreMeta: (page: number, totalPages: number, sentence: number, totalSentences: number) =>
       `Page ${page} of ${totalPages} · sentence ${sentence} / ${totalSentences} (saved locally)`,
     sessionRestoreAction: 'Restore',
     sessionDiscardAction: 'Discard',
     // Voice & language in drawer
-    drawerVoiceSection: 'Voice & Language',
-    speechLangAuto: (detected: 'pt' | 'en') => `Auto (${detected.toUpperCase()})`,
-    speechLangPt: 'Português (PT)',
-    speechLangEn: 'English (EN)',
-    // Stage 5 polish & Kokoro EN + PT-BR
+    drawerVoiceSection: 'Reading voice',
+    // Playback status
     readingProgressAria: 'Reading progress',
-    voiceGroupRapidoPt: 'Rápido PT-BR (Beta · 48 kHz)',
-    voiceGroupSupertonic: 'Supertonic 3 (EN · fast & stable)',
-    voiceGroupSupertonicPt: 'Supertonic 3 (PT-BR · fast & stable)',
-    voiceGroupKokoro: 'Kokoro 82M (EN · word timestamps)',
-    voiceGroupKokoroPt: 'Kokoro 82M (PT-BR compact · 82 MB)',
     preparingAudio: 'Preparing audio for instant playback…',
     preparingAudioStep: (done: number, total: number, sec: number) =>
       sec >= 1
@@ -190,16 +188,16 @@ const MESSAGES = {
     // Unified centered loader
     loaderTitle: 'Loading document & neural audio',
     loaderSubtitle:
-      'Everything is prepared upfront locally in your browser so reading and playback stay smooth with zero interruptions.',
+      'You can read as soon as the text is ready. The player prepares upcoming sentences locally.',
     loaderStepScan: '1. Reading & layout analysis',
     loaderStepScanExplain:
-      'Extracting pages, columns, headings, and tables locally in RAM — nothing leaves your device.',
+      'Extracting text locally. Pages without readable text use Portuguese OCR.',
     loaderStepVoice: '2. Loading local neural voice',
     loaderStepVoiceExplain:
       'Downloaded once from Hugging Face and cached in your browser so future documents open much faster.',
     loaderStepBuffer: '3. Pre-generating initial audio',
     loaderStepBufferExplain:
-      'Synthesizing the opening sentences ahead of time so Play starts immediately without stuttering.',
+      'Preparing the opening sentences for playback.',
     loaderStepPending: 'Waiting for previous step…',
     loaderStepDone: 'Ready',
     loaderStepSkipped: 'On demand',
@@ -218,13 +216,13 @@ const MESSAGES = {
     tooltipVisuals:
       'Generates spoken summaries for tables and charts using Chrome’s built-in Prompt API (0 MB) or an optional local VLM model.',
     tooltipCache:
-      'AI model weights are cached locally in your browser so future sessions work offline. Your PDFs and audio are never saved.',
+      'Downloaded models are cached locally for offline use.',
     tooltipSpeed:
       'Adjust playback speed live from 0.5× to 4.0× while preserving natural voice pitch — zero re-synthesis delay.',
     tooltipVoice:
-      'Choose language and neural voice. Supertonic 3 delivers consistent, fast Brazilian Portuguese and English across 10 voices (Sofia–Pedro, F1–M5) with zero extra download between them; Kokoro 82M and Rápido PT-BR (Beta) are also available.',
+      'Marina and Bruno read aloud in Brazilian Portuguese at 48 kHz. Your choice is saved on this device.',
     tooltipSkip:
-      'Filter out footnotes, academic citations [1, 2], raw URLs, formulas, or choose how tables and figures are read aloud.',
+      'Filter out footnotes, academic citations [1, 2], raw URLs, formulas, or text inside ( ), [ ], or { }. Choose how tables and figures are read aloud.',
     // About page
     aboutTitle: 'About PDF Reader',
     aboutBack: 'Back',
@@ -236,15 +234,15 @@ const MESSAGES = {
       'about-overview': {
         title: 'How It Works',
         body: [
-          'PDF Reader runs an entire document-to-speech AI pipeline locally inside isolated browser Web Workers. When you open a PDF, the app scans page geometry and text with PDF.js, reconstructs true reading order across columns, removes repetitive headers and footers, splits clean spoken sentences, and warms up the local neural voice in one unified loading step.',
-          'Once ready, clicking Play starts immediately with double-buffered audio, automatic lookahead synthesis, and live CSS Custom Highlight API tracking at both the sentence and word level.',
+          'PDF Reader runs an entire document-to-speech AI pipeline locally inside isolated browser Web Workers. When you open a PDF, the app scans page geometry and text with PDF.js, reconstructs true reading order across columns, removes repetitive headers and footers, splits clean spoken sentences, and makes the text available for reading.',
+          'Once extraction finishes you can read the text. During playback the reader prepares incoming sentences and highlights each word.',
         ],
       },
       'about-privacy': {
         title: '100% Local Privacy & Offline Cache',
         body: [
-          'Nothing leaves your computer. Your PDF files, extracted text, cropped table/figure images, and generated audio live strictly in volatile browser RAM and vanish immediately when you close the document or tab.',
-          'The only data saved locally is the public AI model weights downloaded once from Hugging Face Hub into Browser Cache Storage (plus tiny UI preferences like theme and font size). After the first download, the app works completely offline. You can reclaim disk space anytime with "Clear downloaded models" in the menu.',
+          'Your last document is saved in IndexedDB. Refreshing restores the file, reading position and scroll position. Close the document or discard its recovery card to erase the saved copy.',
+          'Audio stays in memory. Model weights are cached for offline use. You can clear downloaded models in the menu.',
         ],
       },
       'about-layout': {
@@ -257,15 +255,14 @@ const MESSAGES = {
       'about-voices': {
         title: 'Neural Voices & Languages',
         body: [
-          'Supertonic 3 (Open RAIL-M, ~200–207 MB cached once) is the default engine for both Brazilian Portuguese and English. Its 10 voices (F1–F5 female, M1–M5 male) share a single model for rock-solid speaker consistency, natural pronunciation of mixed Portuguese/English terms, and multi-worker speed that keeps up with 3.0× playback and fast offline MP3 export.',
-          'Kokoro 82M (Apache-2.0, ~86 MB WASM) is available as an ultra-lightweight alternative with native word timestamps for English and Portuguese, and Rápido PT-BR (Apache-2.0, 48 kHz) remains selectable under Beta voices.',
+          'Marina is the default narrator. Marina and Bruno share the Rápido PT-BR model and use Brazilian pronunciation for all documents.',
         ],
       },
       'about-playback': {
         title: 'Playback Speed, Highlighting & Smart Skip',
         body: [
           'Adjust reading speed live between 0.5× and 4.0× with pitch preservation enabled — changes take effect instantaneously without re-generating audio. Click any sentence in the text to jump straight there, or use keyboard shortcuts: Space (play/pause), ← / → (previous/next sentence), and [ / ] (slower/faster).',
-          'Smart Skip filters keep narration clean by skipping footnotes, numeric citations like [1, 2], raw URLs, or math formulas, and let you choose whether tables and figures read their AI summary, caption only, or are skipped completely.',
+          'Smart Skip filters keep narration clean by skipping footnotes, numeric citations like [1, 2], raw URLs, math formulas, or text inside ( ), [ ] and { }, and let you choose whether tables and figures read their AI summary, caption only, or are skipped completely.',
         ],
       },
       'about-visuals': {
@@ -286,7 +283,7 @@ const MESSAGES = {
         title: 'WebGPU vs. WASM, Models & Open-Source Licenses',
         body: [
           'WebGPU runs ONNX models directly on your GPU for dramatically faster layout detection and speech synthesis. When WebGPU is unavailable or software-emulated, the app automatically falls back to multi-threaded / SIMD WebAssembly (WASM) hosted locally with strict Content Security Policy (zero external scripts or CDNs).',
-          'Application code is MIT licensed with zero GPL dependencies. Local models use permissive open licenses: Docling Heron (Apache-2.0 / MIT int8), Rápido PT-BR (Apache-2.0), Kokoro 82M (Apache-2.0), Supertonic 3 (BigScience Open RAIL-M), and optional Qwen3.5-0.8B (Apache-2.0).',
+          'Application code is MIT licensed with zero GPL dependencies. Local models use permissive open licenses: Docling Heron (Apache-2.0 / MIT int8), Rápido PT-BR (Apache-2.0), and optional Qwen3.5-0.8B (Apache-2.0).',
         ],
       },
     },
@@ -295,14 +292,15 @@ const MESSAGES = {
     appTitle: 'Leitor de PDF',
     privacyHeadline: 'Nada sai do seu computador.',
     privacyDetail:
-      'O PDF, o texto extraído e o áudio vivem apenas na memória do navegador e somem ao fechar o documento ou a aba.',
-    dropTitle: 'Solte um PDF aqui',
-    dropSubtitle: 'ou escolha um arquivo do seu computador',
-    choosePdf: 'Escolher PDF',
+      'O navegador salva neste dispositivo o documento aberto e a posição de leitura. Fechar o documento apaga a sessão salva.',
+    unsupportedDocument: 'Formato não aceito. Escolha um arquivo em um dos formatos indicados abaixo.',
+    dropTitle: 'Solte um documento aqui',
+    dropSubtitle: 'PDF, Word (DOC, DOCX), TXT, Markdown, HTML, RTF, Excel, PowerPoint e OpenDocument',
+    choosePdf: 'Escolher documento',
     trySample: 'Ou teste com um PDF sintético:',
     modelsTitle: 'Modelos de IA locais',
     modelsInfo:
-      'Baixados uma única vez do Hugging Face Hub: IA de layout (~69–171 MB), voz brasileira nativa Rápido PT-BR 48 kHz (~211 MB, 4 vozes), voz multilíngue Supertonic 3 (~200–207 MB) e Kokoro 82M (~86 MB).',
+      'Os modelos de layout (~69–171 MB) e de voz Rápido (~221 MB) são baixados no primeiro uso.',
     webgpuReady: 'WebGPU pronto',
     wasmFallback: 'Modo WASM (mais lento que WebGPU)',
     cachedLabel: 'Modelos em cache',
@@ -348,7 +346,7 @@ const MESSAGES = {
     exportAudioWavFallback: 'Codificador MP3 indisponível; exportado em WAV.',
     cancelExport: 'Cancelar',
     settings: 'Ajustes',
-    closeDoc: 'Fechar PDF',
+    closeDoc: 'Fechar documento',
     closeDocAria: 'Fechar documento',
     themeLabel: 'Tema',
     themeLight: 'Claro',
@@ -362,9 +360,11 @@ const MESSAGES = {
       sec >= 1 ? `+${Math.round(sec)}s prontos (${count})` : `${count} prontas`,
     readyPages: (total: number, lang: string, analyzer: string) =>
       `${total} ${total === 1 ? 'página' : 'páginas'} · ${lang.toUpperCase()} · ${analyzer}`,
-    scannedTitle: 'PDF escaneado detectado',
+    ocrProgress: (page: number, total: number, percent: number) => `Reconhecendo texto na página ${page} de ${total} · ${percent}%`,
+    ocrFailed: (pages: string) => `Falha no OCR das páginas ${pages}. Reabra o documento para tentar de novo.`,
+    scannedTitle: 'Nenhum texto legível encontrado',
     scannedBody:
-      'Este PDF não possui camada de texto embutida (parece ser um documento escaneado em imagens). OCR ainda não é suportado nesta versão.',
+      'O leitor não conseguiu extrair texto legível destas páginas.',
     heronFallbackNotice:
       'Não foi possível carregar o Docling Heron; usando o analisador heurístico como reserva.',
     footnotesHeading: 'Notas de rodapé',
@@ -382,9 +382,12 @@ const MESSAGES = {
     nextSentence: 'Próxima frase',
     speedLabel: 'Velocidade',
     voiceLabel: 'Voz',
-    speechLangLabel: 'Idioma da voz',
     skipContentLabel: 'Ajustes',
     readingSettingsTitle: 'Ajustes de leitura',
+    skipParentheses: 'Pular texto entre parênteses ( )',
+    skipBrackets: 'Pular texto entre colchetes [ ]',
+    skipBraces: 'Pular texto entre chaves { }',
+    sessionSaveFailed: 'O armazenamento do navegador está indisponível ou cheio. Não foi possível salvar o documento para a próxima visita.',
     skipFootnotes: 'Pular notas de rodapé',
     skipCitations: 'Pular citações [1, 2]',
     skipUrls: 'Pular URLs',
@@ -420,29 +423,21 @@ const MESSAGES = {
     loadingVlmStatus: 'Carregando modelo visual (Qwen3.5-0.8B)…',
     // Reset & local recovery
     resetDocBtn: 'Reiniciar',
-    resetDocAria: 'Reiniciar PDF atual',
-    resetConfirmTitle: 'Reiniciar PDF atual?',
+    resetDocAria: 'Reiniciar documento atual',
+    resetConfirmTitle: 'Reiniciar documento atual?',
     resetConfirmBody: (name: string, page: number) =>
       `Fechar "${name}" (página ${page}) e voltar para a tela inicial? Uma cópia local fica salva no navegador para restaurar em 1 clique caso tenha clicado por engano.`,
-    resetConfirmAction: 'Reiniciar PDF',
+    resetConfirmAction: 'Reiniciar documento',
     resetConfirmCancel: 'Cancelar',
-    sessionRestoreTitle: 'Continuar PDF anterior',
+    sessionRestoreTitle: 'Continuar documento anterior',
     sessionRestoreMeta: (page: number, totalPages: number, sentence: number, totalSentences: number) =>
       `Página ${page} de ${totalPages} · frase ${sentence} / ${totalSentences} (salvo localmente)`,
     sessionRestoreAction: 'Restaurar',
     sessionDiscardAction: 'Descartar',
     // Voice & language in drawer
-    drawerVoiceSection: 'Voz e idioma',
-    speechLangAuto: (detected: 'pt' | 'en') => `Automático (${detected.toUpperCase()})`,
-    speechLangPt: 'Português (PT)',
-    speechLangEn: 'English (EN)',
-    // Stage 5 polish & Kokoro EN + PT-BR
+    drawerVoiceSection: 'Voz de leitura',
+    // Playback status
     readingProgressAria: 'Progresso da leitura',
-    voiceGroupRapidoPt: 'Rápido PT-BR (Beta · 48 kHz)',
-    voiceGroupSupertonic: 'Supertonic 3 (EN · rápido e estável)',
-    voiceGroupSupertonicPt: 'Supertonic 3 (PT-BR · rápido e estável)',
-    voiceGroupKokoro: 'Kokoro 82M (EN · timestamps por palavra)',
-    voiceGroupKokoroPt: 'Kokoro 82M (PT-BR compacto · 82 MB)',
     preparingAudio: 'Preparando áudio para tocar na hora…',
     preparingAudioStep: (done: number, total: number, sec: number) =>
       sec >= 1
@@ -461,16 +456,16 @@ const MESSAGES = {
     // Unified centered loader
     loaderTitle: 'Carregando documento e áudio neural',
     loaderSubtitle:
-      'Tudo é preparado antes no seu navegador para que a leitura e o áudio rodem limpos e sem travamentos.',
+      'Você pode ler assim que o texto estiver pronto. O player prepara as próximas frases no dispositivo.',
     loaderStepScan: '1. Leitura e análise de layout',
     loaderStepScanExplain:
-      'Extraindo todas as páginas, colunas, títulos e tabelas na memória local — nada sai do aparelho.',
+      'Extraindo o texto no seu dispositivo. Nas páginas sem texto legível, o leitor usa OCR em português.',
     loaderStepVoice: '2. Carregando voz neural local',
     loaderStepVoiceExplain:
       'Baixada 1 única vez do Hugging Face e salva no cache do navegador para próximas aberturas.',
     loaderStepBuffer: '3. Preparando buffer inicial de áudio',
     loaderStepBufferExplain:
-      'Gerando as primeiras frases antes de abrir para o Play começar na hora e sem engasgos.',
+      'Gerando as primeiras frases para iniciar o áudio.',
     loaderStepPending: 'Aguardando etapa anterior…',
     loaderStepDone: 'Pronto',
     loaderStepSkipped: 'Sob demanda',
@@ -489,11 +484,11 @@ const MESSAGES = {
     tooltipVisuals:
       'Gera resumos falados de tabelas e gráficos usando a Prompt API embutida do Chrome (0 MB) ou um modelo visual local opcional.',
     tooltipCache:
-      'Os pesos dos modelos ficam no cache do navegador para funcionar offline depois do 1º uso. Seus PDFs e áudios nunca são salvos.',
+      'Os modelos baixados ficam disponíveis no navegador para uso offline.',
     tooltipSpeed:
       'Mude a velocidade ao vivo entre 0,5× e 4,0× preservando o tom natural da voz, sem precisar gerar o áudio novamente.',
     tooltipVoice:
-      'Escolha o idioma e a voz neural. O Supertonic 3 entrega Português do Brasil e Inglês rápidos e estáveis em 10 vozes (Sofia a Pedro, F1–M5) sem baixar nada extra ao trocar entre elas; Kokoro 82M e Rápido PT-BR (Beta) também ficam disponíveis.',
+      'Marina e Bruno leem em português do Brasil a 48 kHz. Sua escolha fica salva neste dispositivo.',
     tooltipSkip:
       'Pule notas de rodapé, citações [1, 2], URLs ou fórmulas, e escolha como tabelas e figuras devem ser lidas.',
     // About page
@@ -507,15 +502,15 @@ const MESSAGES = {
       'about-overview': {
         title: 'Como Funciona',
         body: [
-          'O Leitor de PDF executa todo o pipeline de documento para voz localmente dentro de Web Workers isolados no navegador. Ao abrir um PDF, o app escaneia o texto e a geometria das páginas com PDF.js, reconstrói a ordem real de leitura entre colunas, filtra cabeçalhos e rodapés repetitivos, segmenta frases limpas e já prepara a voz neural em um único carregamento unificado.',
-          'Quando o carregamento termina, o texto aparece pronto e o Play inicia na hora com buffer duplo, pré-síntese automática das próximas frases e destaque em tempo real por frase e por palavra (CSS Custom Highlight API).',
+          'O Leitor de PDF executa todo o pipeline de documento para voz localmente dentro de Web Workers isolados no navegador. Ao abrir um PDF, o app escaneia o texto e a geometria das páginas com PDF.js, reconstrói a ordem real de leitura entre colunas, filtra cabeçalhos e rodapés repetitivos e divide o texto em frases para leitura.',
+          'O texto aparece assim que a extração termina. Durante a narração, o player prepara as próximas frases e destaca cada palavra no texto.',
         ],
       },
       'about-privacy': {
         title: 'Privacidade 100% Local e Cache Offline',
         body: [
-          'Nada sai do seu dispositivo. Seus arquivos PDF, o texto extraído, os recortes de imagens/tabelas e o áudio gerado ficam exclusivamente na memória RAM temporária do navegador e desaparecem assim que você fecha o documento ou a aba.',
-          'A única coisa armazenada localmente são os pesos públicos dos modelos de IA baixados uma única vez do Hugging Face Hub no Cache Storage do navegador (além de preferências simples como tema e tamanho da fonte). Depois disso, tudo funciona offline. Você pode liberar espaço a qualquer momento em "Limpar modelos baixados" no menu lateral.',
+          'O último documento fica salvo no IndexedDB. Ao atualizar a página, o leitor recupera o arquivo, a frase e a posição de rolagem. Fechar o documento ou descartar a recuperação apaga a cópia salva.',
+          'O áudio fica na memória. Os modelos são guardados para uso offline e podem ser apagados em Limpar modelos baixados.',
         ],
       },
       'about-layout': {
@@ -528,15 +523,14 @@ const MESSAGES = {
       'about-voices': {
         title: 'Vozes Neurais e Idiomas',
         body: [
-          'O Supertonic 3 (Open RAIL-M, ~200–207 MB salvos no cache uma única vez) é o motor padrão para Português do Brasil e Inglês. Suas 10 vozes (F1–F5 femininas e M1–M5 masculinas) compartilham o mesmo modelo em cache — com timbre 100% consistente entre frases, ótima pronúncia em textos técnicos mistos e velocidade multi-worker que acompanha até 3,0× e acelera a exportação offline em MP3.',
-          'O Kokoro 82M (Apache-2.0, ~86 MB WASM) fica disponível como alternativa ultraleve com destaque nativo palavra por palavra para Inglês e Português, e o Rápido PT-BR (Apache-2.0, 48 kHz) permanece selecionável na seção Beta.',
+          'Marina é a narradora padrão. Marina e Bruno usam o mesmo modelo Rápido PT-BR e leem todos os documentos com pronúncia brasileira.',
         ],
       },
       'about-playback': {
         title: 'Velocidade, Destaque e Filtros Inteligentes',
         body: [
           'Altere a velocidade ao vivo de 0,5× até 4,0× mantendo o timbre natural da voz — a mudança é imediata, sem ressintetizar o áudio. Clique em qualquer frase do texto para saltar direto para ela, ou use os atalhos: Espaço (tocar/pausar), ← / → (frase anterior/próxima) e [ / ] (diminuir/aumentar velocidade).',
-          'No menu Pular, você pode omitir notas de rodapé, citações numéricas [1, 2], URLs ou fórmulas matemáticas, além de escolher se tabelas e figuras devem ler o resumo por IA, apenas a legenda ou serem puladas.',
+          'No menu Pular, você pode omitir notas de rodapé, citações numéricas [1, 2], URLs, fórmulas ou texto entre ( ), [ ] ou { }, além de escolher se tabelas e figuras devem ler o resumo por IA, apenas a legenda ou serem puladas.',
         ],
       },
       'about-visuals': {
@@ -557,7 +551,7 @@ const MESSAGES = {
         title: 'WebGPU vs. WASM, Modelos e Licenças Open-Source',
         body: [
           'O motor WebGPU executa os modelos ONNX na GPU para análise de layout e síntese de voz muito mais rápidas. Quando WebGPU não está disponível, o app usa automaticamente WebAssembly (WASM SIMD) hospedado localmente com política rígida de segurança (CSP) e zero scripts de CDN.',
-          'O código do app é licença MIT sem dependências GPL. Os modelos locais usam licenças abertas: Docling Heron (Apache-2.0 / MIT int8), Rápido PT-BR (Apache-2.0), Kokoro 82M (Apache-2.0), Supertonic 3 (BigScience Open RAIL-M) e Qwen3.5-0.8B opcional (Apache-2.0).',
+          'O código do app é licença MIT sem dependências GPL. Os modelos locais usam licenças abertas: Docling Heron (Apache-2.0 / MIT int8), Rápido PT-BR (Apache-2.0) e Qwen3.5-0.8B opcional (Apache-2.0).',
         ],
       },
     },

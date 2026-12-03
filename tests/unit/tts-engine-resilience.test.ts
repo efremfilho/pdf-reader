@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { KokoroTtsEngine, type KokoroWorkerAdapter } from '../../src/core/tts/kokoro-engine.ts';
-import { SupertonicTtsEngine, type SupertonicWorkerAdapter } from '../../src/core/tts/supertonic-engine.ts';
+import { RapidoTtsEngine, type RapidoWorkerAdapter } from '../../src/core/tts/rapido-engine.ts';
 import type { ProgressPayload } from '../../src/core/worker-protocol.ts';
 
 function createDeferred<T>() {
@@ -23,7 +22,7 @@ describe('TTS engine load resilience & progress fan-out', () => {
     }>();
     let emitProgress: ((p: ProgressPayload) => void) | undefined;
 
-    const adapter: KokoroWorkerAdapter = {
+    const adapter: RapidoWorkerAdapter = {
       init: vi.fn((_backend, onProgress) => {
         emitProgress = onProgress;
         return deferred.promise;
@@ -32,7 +31,7 @@ describe('TTS engine load resilience & progress fan-out', () => {
       terminate: vi.fn(),
     };
 
-    const engine = new KokoroTtsEngine(() => adapter, 'wasm');
+    const engine = new RapidoTtsEngine(() => adapter, 'wasm', 1);
     const prewarmEvents: number[] = [];
     const playEvents: number[] = [];
 
@@ -68,7 +67,7 @@ describe('TTS engine load resilience & progress fan-out', () => {
     const terminated: number[] = [];
     let attempt = 0;
 
-    const factory = (): SupertonicWorkerAdapter => {
+    const factory = (): RapidoWorkerAdapter => {
       const id = ++attempt;
       return {
         init: vi.fn(async () => {
@@ -89,7 +88,7 @@ describe('TTS engine load resilience & progress fan-out', () => {
       };
     };
 
-    const engine = new SupertonicTtsEngine(factory, 'wasm', 1);
+    const engine = new RapidoTtsEngine(factory, 'wasm', 1);
 
     await expect(engine.load()).rejects.toThrow('Worker startup crash');
     expect(terminated).toEqual([1]);
@@ -100,11 +99,14 @@ describe('TTS engine load resilience & progress fan-out', () => {
     expect(engine.isLoaded()).toBe(true);
   });
 
-  it('warms secondary WASM helper worker and executes concurrent Supertonic synthesis in parallel', async () => {
-    const workerCalls: number[] = [];
+  it.each([
+    { Engine: RapidoTtsEngine, voice: 'rapido:1', workerVoice: '1' },
+    { Engine: RapidoTtsEngine, voice: 'rapido:2', workerVoice: '2' },
+  ])('synthesizes consecutive sentences in parallel with the same $voice speaker', async ({ Engine, voice, workerVoice }) => {
+    const workerCalls: Array<{ id: number; speaker: string }> = [];
     let workerId = 0;
 
-    const factory = (): SupertonicWorkerAdapter => {
+    const factory = (): RapidoWorkerAdapter => {
       const id = ++workerId;
       return {
         init: vi.fn(async () => ({
@@ -113,8 +115,8 @@ describe('TTS engine load resilience & progress fan-out', () => {
           downloadBytes: 0,
           loadMs: 5,
         })),
-        synthesize: vi.fn(async () => {
-          workerCalls.push(id);
+        synthesize: vi.fn(async (_text: string, _lang: string, speaker: string) => {
+          workerCalls.push({ id, speaker });
           await new Promise((r) => setTimeout(r, 15));
           return {
             pcm: new Float32Array(4410).fill(0.1),
@@ -128,7 +130,7 @@ describe('TTS engine load resilience & progress fan-out', () => {
       };
     };
 
-    const engine = new SupertonicTtsEngine(factory, 'wasm', 2);
+    const engine = new Engine(factory, 'wasm', 2);
     await engine.load();
     // Helper warmup resolves asynchronously in the background without blocking load().
     await new Promise((r) => setTimeout(r, 5));
@@ -136,11 +138,11 @@ describe('TTS engine load resilience & progress fan-out', () => {
     expect(workerId).toBe(2);
 
     await Promise.all([
-      engine.synthesize('Primeira frase.', { lang: 'pt', voice: 'F1', priority: true }),
-      engine.synthesize('Segunda frase.', { lang: 'pt', voice: 'F1' }),
+      engine.synthesize('Primeira frase.', { lang: 'pt', voice, priority: true }),
+      engine.synthesize('Segunda frase.', { lang: 'pt', voice }),
     ]);
 
-    expect(new Set(workerCalls)).toEqual(new Set([1, 2]));
+    expect(workerCalls).toEqual([{ id: 1, speaker: workerVoice }, { id: 2, speaker: workerVoice }]);
     engine.dispose();
   });
 });

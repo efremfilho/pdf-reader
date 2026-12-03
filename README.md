@@ -1,18 +1,17 @@
 # PDF Reader — Local Neural Voice in the Browser
 
-An open-source (**MIT**), 100% client-side PDF reader that understands multi-column document layout (Docling-style) and reads aloud with synchronized sentence and word highlighting — with **zero backend servers, zero accounts, and zero document persistence**.
+An open-source (**MIT**), 100% client-side document reader that understands multi-column document layout (Docling-style) and reads aloud with synchronized sentence and word highlighting — with **local processing and automatic reading-position recovery**.
 
 Built as a static web app (GitHub Pages ready) and structured so the exact same DOM-free core and workers can be wrapped later as a **Chrome Manifest V3 Extension** ([docs/extension-plan.md](docs/extension-plan.md)).
 
 ## Features
 
-- **Multi-column layout understanding:** Runs **Docling Heron** (RT-DETRv2, 17 classes) via ONNX Runtime Web (WebGPU `fp32` / WASM `int8`) with a model-free `HeuristicLayout` fallback and recursive XY-cut reading order across 1-, 2-, and 3-column PDFs. Filters repeating page headers, footers, and rotated margin stamps (e.g., arXiv side IDs), rejoins split paragraphs across columns/pages, undoes end-of-line hyphenation, attaches captions, reconstructs regular tables as GFM grids, and detects scanned PDFs cleanly (OCR is intentionally out of scope).
-- **Synchronized local neural speech:**
-  - **Supertonic 3** (default, 31 languages including `pt` and `en`, 10 voices `F1`–`F5` / `M1`–`M5`, 44.1 kHz mono) with silence-trimmed weighted word timings.
-  - **Kokoro-82M v1.0 Timestamped** (opt-in English voices — US & UK, 24 kHz mono) powered by a pure-JS **MIT** English G2P (`phonemize/en-g2p`, zero GPL / zero eSpeak NG) delivering **native per-word duration timestamps** straight from the ONNX model.
-  - Zero-DOM-bloat highlighting via the **CSS Custom Highlight API** (`::highlight(reader-sentence)` and `::highlight(reader-word)`), double-buffered `<audio>` seamless transitions, click-to-read from any sentence, and a 30-second lookahead synthesis queue.
+- **Multi-column layout understanding:** Runs **Docling Heron** (RT-DETRv2, 17 classes) via ONNX Runtime Web (WebGPU `fp32` / WASM `int8`) with a model-free `HeuristicLayout` fallback and recursive XY-cut reading order across 1-, 2-, and 3-column PDFs. Filters repeating page headers, footers, and rotated margin stamps (e.g., arXiv side IDs), rejoins split paragraphs across columns/pages, undoes end-of-line hyphenation, attaches captions, and reconstructs regular tables as GFM grids.
+- **Scanned and mixed PDFs.** Pages without readable embedded text are recognized locally using the Portuguese Tesseract model. Recognized words feed the same layout, narration and Markdown export as embedded text. Completed pages are saved with the current document, so a refresh can resume an interrupted scan.
+- **Document import.** Open or drop PDF, Word (DOC and DOCX), TXT, Markdown, HTML, RTF, Excel (XLS and XLSX), PowerPoint (PPT and PPTX), and OpenDocument (ODT, ODS and ODP). The browser extracts text from the other formats locally and uses the PDF layout analyzer for PDFs.
+- **Synchronized speech.** Marina (default) and Bruno share the Rápido Brazilian Portuguese model at 48 kHz. Both support word highlighting. The reader remembers your voice across documents and buffers upcoming sentences at your playback speed.
 - **Instant playback speed (`0.5×`–`4.0×`):** Presets (`0.8×`–`3×`) and fine slider apply immediately via `playbackRate` + `preservesPitch = true` without restarting or re-synthesizing.
-- **Skip controls:** Toggle footnotes, citations (`[1, 2]`, `(Smith et al., 2024)`), URLs, formulas, and tables/figures mode (`Read summary` / `Caption only` / `Skip`).
+- **Skip controls:** Toggle footnotes, citations (`[1, 2]`, `(Smith et al., 2024)`), URLs, formulas, text enclosed in parentheses, square brackets or braces, and tables/figures mode (`Read summary` / `Caption only` / `Skip`).
 - **3-tier visual summaries for tables & figures:**
   1. **Chrome Built-in Prompt API** (`LanguageModel` with image input, 0 MB download, language-availability checked).
   2. **Opt-in local VLM** (`onnx-community/Qwen3.5-0.8B-ONNX-OPT`, Apache-2.0, ~716–788 MB, disabled by default until explicitly enabled in Settings).
@@ -24,7 +23,8 @@ Built as a static web app (GitHub Pages ready) and structured so the exact same 
 ## Privacy Guarantees & Verification
 
 - **100% local execution:** No backend, no analytics, no telemetry, no CDN fonts, and no CDN JS or WASM at runtime. All scripts, workers, and WASM runtimes are bundled locally under a strict Content Security Policy (`script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'`).
-- **Zero document persistence:** PDF bytes, extracted text, cropped figures, and synthesized audio live exclusively in transient memory and are released/revoked when closing the document or tab. Only downloaded model weights (`Cache Storage`) and small UI preferences (`localStorage["pdf-reader:prefs"]`) persist — plus a **Clear downloaded models** button clears cached weights anytime.
+- **Local session recovery.** IndexedDB keeps the most recently opened document and its recognized text. The browser saves the reading cursor and scroll position locally and reopens the document paused on refresh. Close the document or discard its recovery card to erase the saved session. Generated audio stays in memory. Model weights use Cache Storage.
+
 - **How to verify in DevTools:**
   1. Open **DevTools → Network** (check *Preserve log*) and open a PDF.
   2. On first run, the only external requests are static model weight downloads from `huggingface.co` / `*.hf.co` (or your `VITE_MODEL_BASE_URL`). Zero requests contain PDF bytes, text, or audio, and zero scripts/WASM load from external hosts.

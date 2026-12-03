@@ -6,7 +6,8 @@
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist/types/src/display/api';
-import type { PdfTextItem } from '../types.ts';
+import type { PageOcr } from './page-ocr.ts';
+import { hasReadablePdfText, type PdfTextItem } from '../types.ts';
 import type { PdfWorkerRequest, PdfWorkerResponse } from '../worker-protocol.ts';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -118,6 +119,7 @@ function isTextItem(item: unknown): item is PdfTextContentItem {
   );
 }
 
+let pageOcr: PageOcr | undefined;
 let activeTask: PDFDocumentLoadingTask | null = null;
 let activePdf: PDFDocumentProxy | null = null;
 let lastRenderedPage = -1;
@@ -126,6 +128,8 @@ let lastRenderedWidth = 0;
 let lastRenderedHeight = 0;
 
 async function closeActivePdf(): Promise<void> {
+  await pageOcr?.close();
+  pageOcr = undefined;
   lastRenderedPage = -1;
   lastRenderedCanvas = null;
   if (activePdf) {
@@ -240,9 +244,12 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
         });
       }
 
+      const imageOnly = !hasReadablePdfText(textItems);
+      const ocrAssetUrl = imageOnly ? req.ocrAssetUrl : undefined;
+      // Keep scan layout identical when restoring cached OCR at a later visit.
       const effectiveScale = Math.min(
-        req.scale,
-        MAX_RENDER_SIDE_PX / Math.max(1, pageWidth, pageHeight),
+        imageOnly ? Math.max(3, req.scale) : req.scale,
+        (imageOnly ? 3072 : MAX_RENDER_SIDE_PX) / Math.max(1, pageWidth, pageHeight),
       );
       const renderViewport = page.getViewport({ scale: effectiveScale });
       const imageWidth = Math.max(1, Math.round(renderViewport.width));
@@ -262,6 +269,27 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
         viewport: renderViewport,
       }).promise;
 
+      let ocrStatus: 'recognized' | 'failed' | undefined;
+      if (ocrAssetUrl) {
+        const progress = (percent: number) => {
+          const msg: PdfWorkerResponse = { id: req.id, idRef: req.id, type: 'progress', progress: { stage: 'ocr', percent } };
+          self.postMessage(msg);
+        };
+        progress(0);
+        try {
+          if (!pageOcr) {
+            const { PageOcr } = await import('./page-ocr.ts');
+            pageOcr = new PageOcr(ocrAssetUrl);
+          }
+          const items = await pageOcr.recognize(canvas, pageWidth, pageHeight, progress);
+          textItems.length = 0;
+          for (const item of items) textItems.push(item);
+          ocrStatus = 'recognized';
+        } catch (error) {
+          console.warn('PDF OCR failed on page', clampedPage, error);
+          ocrStatus = 'failed';
+        }
+      }
       const imageData = ctx.getImageData(0, 0, imageWidth, imageHeight);
       const rgbaBuffer = imageData.data.buffer;
 
@@ -290,6 +318,7 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
         width: pageWidth,
         height: pageHeight,
         textItems,
+        ocrStatus,
         imageWidth,
         imageHeight,
         rgba: rgbaBuffer,

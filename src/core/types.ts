@@ -65,7 +65,15 @@ export interface PdfTextItem {
   hasEOL: boolean;
 }
 
+/** Successful OCR results, including empty pages, keyed by 1-based PDF page number. */
+export type OcrPages = Record<number, PdfTextItem[]>;
+
+export function hasReadablePdfText(items: PdfTextItem[]): boolean {
+  return items.some(item => /[\p{L}\p{N}]/u.test(item.text));
+}
+
 export interface PageExtract {
+  ocrStatus?: 'recognized' | 'failed';
   pageIndex: number;
   width: number;
   height: number;
@@ -143,6 +151,6 @@ export interface Doc {
   processedPages: number;
   blocks: Block[];
   pagesDebug: PageLayoutDebug[];
-  analyzerUsed: LayoutAnalyzerMode;
+  analyzerUsed: LayoutAnalyzerMode | 'native';
   isScanned: boolean;
 }

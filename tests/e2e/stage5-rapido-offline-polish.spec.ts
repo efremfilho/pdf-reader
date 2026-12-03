@@ -5,7 +5,33 @@ import { expect, test } from '@playwright/test';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EN_1COL_PDF = path.resolve(__dirname, '../../fixtures/synthetic/synthetic-en-1col.pdf');
 
-test('Stage 5: Kokoro-82M EN native word timestamps, offline cached playback, pt-BR i18n/dark theme, 360px layout, and zero 404/CDN leaks', async ({
+test('remembers the Brazilian narrator across languages, PDFs and reloads', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => {
+    localStorage.setItem('pdf-reader:prefs', JSON.stringify({ prefsVersion: 2, voice: 'F1' }));
+  });
+  await page.reload();
+  await page.getByTestId('empty-analyzer-select').selectOption('heuristic');
+  await page.getByTestId('sample-pt-2col').click();
+  await page.getByTestId('reader-view').waitFor();
+  await page.getByTestId('menu-toggle').click();
+  const voice = page.getByTestId('voice-select');
+  await expect(voice.locator('option')).toHaveText(['Marina', 'Bruno']);
+  await expect(voice).toHaveValue('rapido:1');
+  await voice.selectOption('rapido:2');
+  await page.reload();
+  await page.getByTestId('reader-view').waitFor();
+  await page.getByTestId('menu-toggle').click();
+  await expect(voice).toHaveValue('rapido:2');
+  await page.getByTestId('close-doc').click();
+  await page.getByTestId('empty-analyzer-select').selectOption('heuristic');
+  await page.getByTestId('file-input').setInputFiles(EN_1COL_PDF);
+  await page.getByTestId('reader-view').waitFor();
+  await page.getByTestId('menu-toggle').click();
+  await expect(voice).toHaveValue('rapido:2');
+});
+
+test('Stage 5: Rápido PT-BR native word timestamps, offline cached playback, pt-BR i18n/dark theme, 360px layout, and zero 404/CDN leaks', async ({
   context,
   page,
 }) => {
@@ -38,9 +64,9 @@ test('Stage 5: Kokoro-82M EN native word timestamps, offline cached playback, pt
   await page.setViewportSize({ width: 360, height: 800 });
   await page.goto('/');
 
-  // 1) Open English PDF with heuristic analyzer for fast setup and verify zero horizontal overflow at 360px.
+  // 1) Open Portuguese PDF with heuristic analyzer for fast setup and verify zero horizontal overflow at 360px.
   await page.getByTestId('empty-analyzer-select').selectOption('heuristic');
-  await page.getByTestId('file-input').setInputFiles(EN_1COL_PDF);
+  await page.getByTestId('file-input').setInputFiles(path.resolve(__dirname, '../../fixtures/synthetic/synthetic-pt-1col.pdf'));
   await expect(page.getByTestId('reader-view')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('player-bar')).toBeVisible();
 
@@ -49,16 +75,15 @@ test('Stage 5: Kokoro-82M EN native word timestamps, offline cached playback, pt
   );
   expect(overflowPx).toBeLessThanOrEqual(2);
 
-  // 2) Select Kokoro-82M English voice (`kokoro:af_heart`) inside Side Drawer and start playback.
+  // 2) Select Marina inside Side Drawer and start playback.
   await page.getByTestId('menu-toggle').click();
-  await expect(page.getByTestId('speech-lang-select')).toHaveValue('auto');
-  await page.getByTestId('voice-select').selectOption('kokoro:af_heart');
+  await page.getByTestId('voice-select').selectOption('rapido:1');
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('side-drawer')).toBeHidden();
   await page.getByTestId('player-play-pause').click();
   await expect(page.getByTestId('player-play-pause')).toHaveText('⏸', { timeout: 240_000 });
 
-  // Verify Kokoro produced NATIVE per-token word timestamps and drove CSS Custom Highlight API!
+  // Verify Rápido produced NATIVE per-token word timestamps and drove CSS Custom Highlight API!
   await expect(page.getByTestId('player-bar')).toHaveAttribute('data-timing-source', 'native', {
     timeout: 15_000,
   });
@@ -76,13 +101,10 @@ test('Stage 5: Kokoro-82M EN native word timestamps, offline cached playback, pt
   await page.keyboard.press('Space');
   await expect(page.getByTestId('player-play-pause')).toHaveText('▶');
 
-  // 3) Switching speech language to PT inside Side Drawer switches from Kokoro EN to Supertonic 3 PT-BR (`F1`),
-  //    and manually switching to Kokoro Brazilian Portuguese (`kokoro:pf_dora`) plays immediately
-  //    with native word timestamps too!
+  // Switch speakers without downloading another model.
   await page.getByTestId('menu-toggle').click();
-  await page.getByTestId('speech-lang-select').selectOption('pt');
-  await expect(page.getByTestId('voice-select')).toHaveValue('F1');
-  await page.getByTestId('voice-select').selectOption('kokoro:pf_dora');
+  await page.getByTestId('voice-select').selectOption('rapido:2');
+  await expect(page.getByTestId('voice-select')).toHaveValue('rapido:2');
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('side-drawer')).toBeHidden();
   await page.getByTestId('player-play-pause').click();
@@ -104,7 +126,7 @@ test('Stage 5: Kokoro-82M EN native word timestamps, offline cached playback, pt
   await expect(page.getByTestId('side-drawer')).toBeHidden();
 
   // 5) OFFLINE MODE TEST: Close document, turn browser 100% offline, reopen PDF, and synthesize
-  //    a sentence completely offline from the cached Kokoro model!
+  //    a sentence completely offline from the cached Rápido model!
   await page.getByTestId('menu-toggle').click();
   await page.getByTestId('close-doc').click();
   await expect(page.getByTestId('empty-screen')).toBeVisible();
@@ -112,12 +134,11 @@ test('Stage 5: Kokoro-82M EN native word timestamps, offline cached playback, pt
   await context.setOffline(true);
   try {
     await page.getByTestId('empty-analyzer-select').selectOption('heuristic');
-    await page.getByTestId('file-input').setInputFiles(EN_1COL_PDF);
+    await page.getByTestId('file-input').setInputFiles(path.resolve(__dirname, '../../fixtures/synthetic/synthetic-pt-1col.pdf'));
     await expect(page.getByTestId('reader-view')).toBeVisible({ timeout: 30_000 });
 
     await page.getByTestId('menu-toggle').click();
-    await page.getByTestId('speech-lang-select').selectOption('en');
-    await page.getByTestId('voice-select').selectOption('kokoro:af_heart');
+    await expect(page.getByTestId('voice-select')).toHaveValue('rapido:2');
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('side-drawer')).toBeHidden();
     await page.getByTestId('player-play-pause').click();

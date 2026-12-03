@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { SkipOptions, VisualReadMode } from '../../core/tts/types.ts';
 import type { VisualSummarizerId } from '../../core/visual/types.ts';
 import type { PlayerSnapshot } from '../audio-controller.ts';
@@ -53,13 +53,25 @@ export function PlayerBar({
 }: PlayerBarProps) {
   const [openPopover, setOpenPopover] = useState<'speed' | 'skip' | null>(null);
 
+  const popover = useRef<HTMLDivElement>(null);
+  const triggers = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!openPopover) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpenPopover(null);
     };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && !popover.current?.contains(target) && !triggers.current?.contains(target)) {
+        setOpenPopover(null);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [openPopover]);
 
   const isBusy = state.status === 'loading-model' || state.status === 'buffering';
@@ -98,7 +110,7 @@ export function PlayerBar({
 
       <div className="player-card">
         {openPopover === 'speed' && (
-          <div className="player-popover" data-testid="speed-popover" role="dialog" aria-label={messages.speedLabel}>
+          <div ref={popover} className="player-popover" data-testid="speed-popover" role="dialog" aria-label={messages.speedLabel}>
             <div className="popover-header">
               <span>
                 {messages.speedLabel}: {state.speed.toFixed(1)}×
@@ -145,6 +157,7 @@ export function PlayerBar({
 
         {openPopover === 'skip' && (
           <div
+            ref={popover}
             className="player-popover"
             data-testid="skip-popover"
             role="dialog"
@@ -209,6 +222,17 @@ export function PlayerBar({
                 />
                 {messages.skipFormulas}
               </label>
+              {(['skipParentheses', 'skipBrackets', 'skipBraces'] as const).map(key => (
+                <label className="checkbox-inline" key={key}>
+                  <input
+                    type="checkbox"
+                    checked={skipOptions[key]}
+                    data-testid={key}
+                    onChange={event => onSkipOptionsChange({ ...skipOptions, [key]: event.target.checked })}
+                  />
+                  {messages[key]}
+                </label>
+              ))}
               <label className="skip-select-row">
                 <span>{messages.visualsModeLabel}</span>
                 <select
@@ -370,7 +394,7 @@ export function PlayerBar({
             )}
           </div>
 
-          <div className="player-right">
+          <div ref={triggers} className="player-right">
             <button
               type="button"
               className={`btn-secondary compact-btn ${openPopover === 'speed' ? 'btn-active' : ''}`}

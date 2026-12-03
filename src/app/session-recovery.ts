@@ -1,24 +1,20 @@
-/**
- * Local-only browser session recovery store (IndexedDB) to protect against
- * accidental Reset clicks or browser reloads without sending anything off-device.
- *
- * - Stores ONLY the latest active PDF bytes (capped at 50 MB) + reading position
- *   (`sentenceIndex`, `pageNumber`, `analyzerMode`) in `indexedDB` (`pdf-reader-session`).
- * - Calling `clearSessionSnapshot()` deletes the entire IndexedDB database so
- *   explicitly closing/forgetting a document leaves zero document bytes in storage.
- */
-
-import type { LayoutAnalyzerMode } from '../core/types.ts';
+import type { LayoutAnalyzerMode, OcrPages, PdfTextItem } from '../core/types.ts';
 
 const DB_NAME = 'pdf-reader-session';
 const STORE_NAME = 'snapshot';
 const SNAPSHOT_KEY = 'latest';
-const MAX_PERSIST_PDF_BYTES = 50 * 1024 * 1024; // 50 MB safety cap
+const FILE_KEY = 'file';
+const CURSOR_KEY = 'pdf-reader:cursor';
 
 export interface SavedSessionSnapshot {
   name: string;
   size: number;
   pdfBytes: ArrayBuffer;
+  ocrPages?: OcrPages;
+  sessionId?: string;
+  offsetSec?: number;
+  scrollTop?: number;
+  autoResume?: boolean;
   sentenceIndex: number;
   totalSentences: number;
   pageNumber: number;
@@ -69,19 +65,22 @@ function openSessionDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function saveSessionSnapshot(snapshot: SavedSessionSnapshot): Promise<boolean> {
-  if (!hasIndexedDb()) return false;
-  if (snapshot.pdfBytes.byteLength === 0 || snapshot.pdfBytes.byteLength > MAX_PERSIST_PDF_BYTES) {
-    return false;
-  }
+async function writeSession(signal: AbortSignal | undefined, write: (store: IDBObjectStore) => void): Promise<boolean> {
+  if (!hasIndexedDb() || signal?.aborted) return false;
   let db: IDBDatabase | null = null;
   try {
     db = await openSessionDb();
+    signal?.throwIfAborted();
     await new Promise<void>((resolve, reject) => {
       const tx = db!.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(snapshot, SNAPSHOT_KEY);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error('Failed to persist session snapshot'));
+      tx.onabort = tx.onerror = () => reject(tx.error);
+      try {
+        write(tx.objectStore(STORE_NAME));
+      } catch (err) {
+        tx.abort();
+        reject(err);
+      }
     });
     return true;
   } catch {
@@ -91,46 +90,62 @@ export async function saveSessionSnapshot(snapshot: SavedSessionSnapshot): Promi
   }
 }
 
-export async function updateSessionProgress(patch: {
-  name: string;
-  size: number;
-  sentenceIndex: number;
-  totalSentences: number;
-  pageNumber: number;
-  totalPages: number;
-}): Promise<void> {
-  if (!(await databaseExists())) return;
-  let db: IDBDatabase | null = null;
+export function saveSessionSnapshot(snapshot: SavedSessionSnapshot, signal?: AbortSignal): Promise<boolean> {
+  const { pdfBytes, ocrPages, ...meta } = snapshot;
+  return writeSession(signal, store => {
+    store.clear();
+    store.put(meta, SNAPSHOT_KEY);
+    store.put(pdfBytes, FILE_KEY);
+    for (const [number, items] of Object.entries(ocrPages ?? {})) {
+      store.put({ page: Number(number), items }, Number(number));
+    }
+  });
+}
+
+// Keep one record per completed page. A checkpoint never copies the PDF or rewrites earlier pages.
+export function saveSessionOcrPage(sessionId: string, page: number, items: PdfTextItem[], signal: AbortSignal): Promise<boolean> {
+  return writeSession(signal, store => {
+    const request = store.get(SNAPSHOT_KEY);
+    request.onsuccess = () => {
+      const previous = request.result as SavedSessionSnapshot | undefined;
+      if (!previous || (previous.sessionId ?? previous.name + ':' + previous.size) !== sessionId) return;
+      if (previous.pdfBytes) {
+        // Migrate a session saved before file bytes and metadata were stored separately.
+        const { pdfBytes, ...meta } = previous;
+        store.put(pdfBytes, FILE_KEY);
+        store.put(meta, SNAPSHOT_KEY);
+      }
+      store.put({ page, items }, page);
+    };
+  });
+}
+
+type SessionCursor = Pick<SavedSessionSnapshot,
+  'sentenceIndex' | 'offsetSec' | 'scrollTop' | 'totalSentences' | 'pageNumber' | 'totalPages' | 'autoResume'
+> & { sessionId: string };
+
+// pagehide may be the last event before a reload. Store just the small cursor
+// synchronously without copying the original file into another IDB transaction.
+export function saveSessionCursor(cursor: SessionCursor, activate = false): void {
   try {
-    db = await openSessionDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db!.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const getReq = store.get(SNAPSHOT_KEY);
-      getReq.onsuccess = () => {
-        const existing = getReq.result as SavedSessionSnapshot | undefined;
-        if (existing && existing.name === patch.name && existing.size === patch.size) {
-          store.put(
-            {
-              ...existing,
-              sentenceIndex: patch.sentenceIndex,
-              totalSentences: patch.totalSentences,
-              pageNumber: patch.pageNumber,
-              totalPages: patch.totalPages,
-              savedAt: Date.now(),
-            } satisfies SavedSessionSnapshot,
-            SNAPSHOT_KEY,
-          );
-        }
-      };
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error('Failed to update session progress'));
-    });
-  } catch {
-    // ignore background persistence failures
-  } finally {
-    db?.close();
-  }
+    const previous = localStorage.getItem(CURSOR_KEY);
+    const serialized = JSON.stringify(cursor);
+    if (serialized === previous) return;
+    // An older tab may still be playing after another tab opens a new document.
+    if (!activate && JSON.parse(previous ?? 'null')?.sessionId !== cursor.sessionId) return;
+    localStorage.setItem(CURSOR_KEY, serialized);
+  } catch { /* Local storage may be disabled independently of IndexedDB. */ }
+}
+
+function applyCursor(snapshot: SavedSessionSnapshot): SavedSessionSnapshot {
+  const sessionId = snapshot.sessionId ?? snapshot.name + ':' + snapshot.size;
+  try {
+    const cursor = JSON.parse(localStorage.getItem(CURSOR_KEY) ?? 'null') as SessionCursor | null;
+    if (cursor?.sessionId === sessionId && Number.isInteger(cursor.sentenceIndex)) {
+      return { ...snapshot, ...cursor };
+    }
+  } catch { /* Older sessions may only have a cursor in IndexedDB. */ }
+  return { ...snapshot, sessionId };
 }
 
 export async function loadSessionSnapshot(): Promise<SavedSessionSnapshot | null> {
@@ -140,12 +155,19 @@ export async function loadSessionSnapshot(): Promise<SavedSessionSnapshot | null
     db = await openSessionDb();
     return await new Promise<SavedSessionSnapshot | null>((resolve) => {
       const tx = db!.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).get(SNAPSHOT_KEY);
-      req.onsuccess = () => {
-        const res = req.result as SavedSessionSnapshot | undefined;
-        resolve(res && res.pdfBytes && res.name ? res : null);
+      const store = tx.objectStore(STORE_NAME);
+      const meta = store.get(SNAPSHOT_KEY);
+      const file = store.get(FILE_KEY);
+      const pages = store.getAll(IDBKeyRange.bound(1, Number.MAX_SAFE_INTEGER));
+      tx.oncomplete = () => {
+        const saved = meta.result as SavedSessionSnapshot | undefined;
+        const pdfBytes = file.result ?? saved?.pdfBytes;
+        if (!saved?.name || !pdfBytes) return resolve(null);
+        const ocrPages = saved.ocrPages ?? {};
+        for (const { page, items } of pages.result) ocrPages[page] = items;
+        resolve(applyCursor({ ...saved, pdfBytes, ocrPages }));
       };
-      req.onerror = () => resolve(null);
+      tx.onerror = tx.onabort = () => resolve(null);
     });
   } catch {
     return null;
@@ -154,7 +176,12 @@ export async function loadSessionSnapshot(): Promise<SavedSessionSnapshot | null
   }
 }
 
-export async function clearSessionSnapshot(): Promise<void> {
+export async function clearSessionSnapshot(expectedId?: string | null): Promise<void> {
+  try {
+    const owner = JSON.parse(localStorage.getItem(CURSOR_KEY) ?? 'null')?.sessionId;
+    if (expectedId && owner && expectedId !== owner) return;
+    localStorage.removeItem(CURSOR_KEY);
+  } catch { /* Storage is disabled. */ }
   if (!hasIndexedDb()) return;
   await new Promise<void>((resolve) => {
     try {

@@ -2,7 +2,7 @@
  * Rápido TTS (`edwixx/rapido-tts` / `Phoonnx/phoonnx-rapido`, Apache-2.0)
  * implementation of `TtsEngine` for native 48 kHz Brazilian Portuguese (`pt-BR`).
  *
- * All 4 curated Brazilian Portuguese speakers share a single cached ONNX model,
+ * Both Brazilian Portuguese speakers share a single cached ONNX model,
  * so switching voices between female and male Brazilian narrators requires zero
  * extra download and produces native frame-exact word timestamps.
  */
@@ -10,34 +10,44 @@
 import { RAPIDO_MODEL } from '../config.ts';
 import type { ExecutionBackend } from '../types.ts';
 import type { ProgressPayload } from '../worker-protocol.ts';
-import type { SupertonicWorkerAdapter } from './supertonic-engine.ts';
 import type { TtsEngine, TtsSynthesisResult, TtsSynthesizeOptions, TtsVoiceInfo } from './types.ts';
 
-export const RAPIDO_VOICE_PREFIX = 'rapido:';
 
 export interface RapidoVoiceSpec extends TtsVoiceInfo {
   speakerId: number;
 }
 
 export const RAPIDO_PT_VOICES: readonly RapidoVoiceSpec[] = [
-  { id: 'rapido:0', speakerId: 0, label: 'Clara (BR F)', gender: 'female', langs: ['pt'] },
-  { id: 'rapido:1', speakerId: 1, label: 'Marina (BR F)', gender: 'female', langs: ['pt'] },
-  { id: 'rapido:2', speakerId: 2, label: 'Bruno (BR M)', gender: 'male', langs: ['pt'] },
-  { id: 'rapido:5', speakerId: 5, label: 'Lucas (BR M)', gender: 'male', langs: ['pt'] },
+  { id: 'rapido:1', speakerId: 1, label: 'Marina', gender: 'female', langs: ['pt'] },
+  { id: 'rapido:2', speakerId: 2, label: 'Bruno', gender: 'male', langs: ['pt'] },
 ] as const;
 
-export function isRapidoVoice(voiceId: string): boolean {
-  return voiceId.startsWith(RAPIDO_VOICE_PREFIX);
-}
-
-export function resolveRapidoVoiceSpec(voiceId: string): RapidoVoiceSpec {
+export function resolveRapidoVoiceSpec(voiceId?: string): RapidoVoiceSpec {
   const exact = RAPIDO_PT_VOICES.find((v) => v.id === voiceId);
   if (exact) return exact;
   return RAPIDO_PT_VOICES[0]!;
 }
 
-export interface RapidoWorkerAdapter extends SupertonicWorkerAdapter {
+export interface RapidoWorkerAdapter {
+  init(
+    backend: ExecutionBackend,
+    onProgress?: (p: ProgressPayload) => void,
+  ): Promise<{ actualBackend: ExecutionBackend; dtypeDescription: string; downloadBytes: number; loadMs: number }>;
+  synthesize(
+    text: string,
+    lang: string,
+    voice: string,
+    numInferenceSteps?: number,
+  ): Promise<{
+    pcm: Float32Array;
+    sampleRate: number;
+    audioDurationSec: number;
+    synthMs: number;
+    rtf: number;
+    wordTimings?: Array<{ word: string; startSec: number; endSec: number }>;
+  }>;
   cancelPending?(): void;
+  terminate(): void;
 }
 
 function detectDefaultRapidoWorkers(): number {
@@ -90,7 +100,7 @@ export class RapidoTtsEngine implements TtsEngine {
 
   getConcurrency(): number {
     if (!this.loaded || this.maxWorkers <= 1 || this.helperFailed) return 1;
-    return this.helperLoaded ? this.maxWorkers : 1;
+    return this.helperLoaded || this.helperLoadPromise ? this.maxWorkers : 1;
   }
 
   displayNameForVoice(): string {
@@ -200,6 +210,9 @@ export class RapidoTtsEngine implements TtsEngine {
     if (!this.loaded) {
       await this.load();
     }
+    // The first sentence starts on the primary immediately. Dispatch the next
+    // one as soon as the helper initializes, even while the first is in flight.
+    if (this.primaryInFlight && this.helperLoadPromise) await this.helperLoadPromise;
     if (!this.adapter) {
       throw new Error('Rápido PT-BR worker adapter not initialized');
     }
