@@ -4,7 +4,6 @@ import en3ColFixtureUrl from '../../fixtures/synthetic/synthetic-en-3col.pdf?url
 import pt2ColFixtureUrl from '../../fixtures/synthetic/synthetic-pt-2col.pdf?url';
 import scannedFixtureUrl from '../../fixtures/synthetic/synthetic-scanned.pdf?url';
 import { runIncrementalDocumentPipeline } from '../core/document-pipeline.ts';
-import { RAPIDO_MODEL } from '../core/config.ts';
 import { acceptedDocuments, documentExtension, importTextDocument, supportsDocument } from '../core/import-document.ts';
 import { BufferDocumentSource, FileDocumentSource, type DocumentSource } from '../core/document-source.ts';
 import { buildExportFilename } from '../core/export/audio-export-plan.ts';
@@ -24,7 +23,7 @@ import {
   DownloadSpeedTracker,
   formatDurationHuman,
 } from '../core/tts/adaptive-buffer.ts';
-import { RapidoTtsEngine, resolveRapidoVoiceSpec } from '../core/tts/rapido-engine.ts';
+import { RapidoTtsEngine, resolveRapidoVoiceSpec, isCompactDevice } from '../core/tts/rapido-engine.ts';
 import { buildReadingQueue } from '../core/tts/reading-queue.ts';
 import { DEFAULT_SKIP_OPTIONS, type SkipOptions, type TtsEngine } from '../core/tts/types.ts';
 import type { Doc, ExecutionBackend, LayoutAnalyzer, LayoutAnalyzerMode, OcrPages } from '../core/types.ts';
@@ -69,7 +68,6 @@ import {
 } from './worker-clients.ts';
 
 type ActiveView = 'reader' | 'layout' | 'about';
-type VoicePrepState = 'idle' | 'pending' | 'running' | 'done' | 'skipped';
 
 const PREFS_KEY = 'pdf-reader:prefs';
 const PREFS_VERSION = 4;
@@ -125,8 +123,7 @@ const INITIAL_PLAYER_STATE: PlayerSnapshot = {
   rebufferTargetSec: 0,
   effectiveGenSpeedX: null,
   measuredSingleWorkerRtf: null,
-  prebufferCurrent: 0,
-  prebufferTotal: 0,
+  waitingForPage: false,
   modelProgressText: null,
   modelDownloadPercent: null,
   error: null,
@@ -147,7 +144,6 @@ export function App() {
   const [skipOptions, setSkipOptions] = useState<SkipOptions>(
     { ...DEFAULT_SKIP_OPTIONS, ...initialPrefs.skipOptions },
   );
-  const prewarmedSourceIdRef = useRef<string | null>(null);
   const pendingRestore = useRef<Pick<SavedSessionSnapshot, 'sentenceIndex' | 'offsetSec' | 'scrollTop'> | null>(null);
   const lastOcrRef = useRef<{ source: DocumentSource; pages: OcrPages } | null>(null);
   const sessionIdRef = useRef<string | null>(null);
@@ -156,13 +152,12 @@ export function App() {
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [savedSession, setSavedSession] = useState<SavedSessionMeta | null>(null);
 
-  const [analyzerMode, setAnalyzerMode] = useState<LayoutAnalyzerMode>('heron');
+  const [analyzerMode, setAnalyzerMode] = useState<LayoutAnalyzerMode>('heuristic');
   const [backend, setBackend] = useState<ExecutionBackend>('wasm');
   const [webgpuSupported, setWebgpuSupported] = useState(false);
   const [webgpuInfo, setWebgpuInfo] = useState<string | null>(null);
 
   const [cacheBytes, setCacheBytes] = useState(0);
-  const [rapidoCached, setRapidoCached] = useState(false);
   const [view, setView] = useState<ActiveView>('reader');
   const [previousView, setPreviousView] = useState<'reader' | 'layout'>('reader');
   const [aboutSection, setAboutSection] = useState<AboutSectionId | null>(null);
@@ -177,7 +172,6 @@ export function App() {
   const [scanPagesProgress, setScanPagesProgress] = useState<{ done: number; total: number } | null>(
     null,
   );
-  const [voicePrepState, setVoicePrepState] = useState<VoicePrepState>('idle');
   const [statusMessage, setStatusMessage] = useState('');
   const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
   const [fallbackWarning, setFallbackWarning] = useState<string | null>(null);
@@ -218,14 +212,12 @@ export function App() {
   const summaryAttemptedRef = useRef<Set<string>>(new Set());
   const anchorBlockIndexRef = useRef<number>(0);
   const docRef = useRef<Doc | null>(null);
-  const activeSourceIdRef = useRef<string | null>(null);
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const wakeLockRef = useRef<ScreenWakeLockGuard | null>(null);
   const heronDownloadTrackerRef = useRef<DownloadSpeedTracker>(new DownloadSpeedTracker());
   const vlmDownloadTrackerRef = useRef<DownloadSpeedTracker>(new DownloadSpeedTracker());
 
   docRef.current = doc;
-  activeSourceIdRef.current = source?.id ?? null;
 
   const t = getMessages(uiLang);
 
@@ -275,10 +267,8 @@ export function App() {
     try {
       const info = await inspectDownloadedModelCacheBytes();
       setCacheBytes(info.totalBytes);
-      setRapidoCached(info.entries.some(entry => new URL(entry.url).pathname.endsWith('/' + RAPIDO_MODEL.files.decoder)));
     } catch {
       setCacheBytes(0);
-      setRapidoCached(false);
     }
   }, []);
 
@@ -341,7 +331,8 @@ export function App() {
     return buildReadingQueue(doc, skipOptions);
   }, [doc, skipOptions]);
 
-  const isDocumentReady = Boolean(source && doc && docScanComplete);
+  // A readable prefix supports playback; only a complete document supports export.
+  const isDocumentReady = Boolean(source && doc && (docScanComplete || doc.blocks.length > 0));
   const isPdf = !source || documentExtension(source.name) === 'pdf';
   const isUnifiedLoading = Boolean(source && !errorMessage && !isDocumentReady);
   const currentPageNumber =
@@ -371,7 +362,7 @@ export function App() {
         ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
         : undefined;
     const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
-    const exportWorkers = navMem !== undefined && navMem < 8 ? 1 : Math.min(2, Math.max(1, Math.floor(cores / 4)));
+    const exportWorkers = isCompactDevice() || (navMem !== undefined && navMem < 8) ? 1 : Math.min(2, Math.max(1, Math.floor(cores / 4)));
     const fallbackSingleRtf = backend === 'webgpu' ? 0.9 : 1.05;
     const singleRtf = playerState.measuredSingleWorkerRtf ?? fallbackSingleRtf;
     const effWorkers = 1 + Math.max(0, exportWorkers - 1) * 0.88;
@@ -426,11 +417,11 @@ export function App() {
     return `${source?.id ?? ''}:${doc.language}:${visualKeys}`;
   }, [doc, source?.id]);
 
-  // Run background visual summarization only after upfront document + audio loading completes.
+  // Start expensive visual summaries only after the last page is available.
   useEffect(() => {
     const activeDoc = docRef.current;
     if (
-      !isDocumentReady ||
+      !docScanComplete ||
       !visualSummaryTrigger ||
       !activeDoc ||
       activeDoc.isScanned ||
@@ -542,7 +533,7 @@ export function App() {
     return () => {
       controller.abort();
     };
-  }, [backend, isDocumentReady, refreshCacheInfo, skipOptions.visualsMode, visualSummaryTrigger, vlmOptIn]);
+  }, [backend, docScanComplete, refreshCacheInfo, skipOptions.visualsMode, visualSummaryTrigger, vlmOptIn]);
 
   const ensurePlayer = useCallback((): SynchronizedAudioPlayer => {
     if (playerRef.current && playerBackendRef.current === backend) {
@@ -568,61 +559,17 @@ export function App() {
     pendingRestore.current = null;
     if (readingQueue.length) {
       const p = ensurePlayer();
-      p.setQueue(readingQueue, 'pt', voice);
+      p.setQueue(readingQueue, 'pt', voice, doc.processedPages < doc.pageCount);
       p.setSpeed(speed);
       p.restoreIndex(cursor.sentenceIndex, cursor.offsetSec, cursor.scrollTop === undefined);
     }
     if (mainScrollRef.current && cursor.scrollTop !== undefined) mainScrollRef.current.scrollTop = cursor.scrollTop;
   }, [doc, ensurePlayer, isDocumentReady, readingQueue, speed, voice]);
 
-  // If the scanned document has no speakable text, skip voice prewarm.
   useEffect(() => {
-    if (!source || !doc) return;
-    if (
-      voicePrepState === 'pending' &&
-      (doc.isScanned || (docScanComplete && readingQueue.length === 0))
-    ) {
-      setVoicePrepState('skipped');
-    }
-  }, [doc, docScanComplete, readingQueue.length, source, voicePrepState]);
-
-  // Unified loading Stages 2 & 3: once ALL document pages are extracted (Stage 1 complete),
-  // load the local neural voice model and pre-synthesize the initial audio buffer without
-  // fighting PDF.js or Heron for CPU/RAM.
-  useEffect(() => {
-    if (!source || !doc || !docScanComplete || doc.isScanned || readingQueue.length === 0) return;
-    if (voicePrepState !== 'pending') return;
-    if (prewarmedSourceIdRef.current === source.id) return;
-
-    const capturedSourceId = source.id;
-    prewarmedSourceIdRef.current = capturedSourceId;
-    setVoicePrepState('running');
-
-    const p = ensurePlayer();
-    p.setQueue(readingQueue, 'pt', voice);
-    p.setSpeed(speed);
-    void p.prewarm().finally(() => {
-      if (activeSourceIdRef.current === capturedSourceId) {
-        setVoicePrepState('done');
-        void refreshCacheInfo();
-      }
-    });
-  }, [
-    doc,
-    docScanComplete,
-    ensurePlayer,
-    readingQueue,
-    refreshCacheInfo,
-    source,
-    speed,
-    voice,
-    voicePrepState,
-  ]);
-
-  useEffect(() => {
-    if (!doc || !docScanComplete || doc.isScanned) return;
+    if (!doc || doc.isScanned) return;
     if (playerRef.current) {
-      playerRef.current.setQueue(readingQueue, 'pt', voice);
+      playerRef.current.setQueue(readingQueue, 'pt', voice, doc.processedPages < doc.pageCount);
     } else {
       setPlayerState((prev) => ({
         ...prev,
@@ -631,7 +578,7 @@ export function App() {
         activeSentenceId: readingQueue[0]?.sentenceId ?? null,
       }));
     }
-  }, [doc, docScanComplete, readingQueue, voice]);
+  }, [doc, readingQueue, voice]);
 
   useEffect(() => {
     playerRef.current?.setAutoScroll(autoScroll);
@@ -727,7 +674,7 @@ export function App() {
   const handleTogglePlay = useCallback(() => {
     if (!isDocumentReady || !doc || doc.isScanned || readingQueue.length === 0) return;
     const p = ensurePlayer();
-    p.setQueue(readingQueue, 'pt', voice);
+    p.setQueue(readingQueue, 'pt', voice, doc.processedPages < doc.pageCount);
     p.setSpeed(speed);
     void p.togglePlayPause();
   }, [doc, ensurePlayer, isDocumentReady, readingQueue, speed, voice]);
@@ -736,7 +683,7 @@ export function App() {
     (sentenceId: string) => {
       if (!isDocumentReady || !doc || doc.isScanned || readingQueue.length === 0) return;
       const p = ensurePlayer();
-      p.setQueue(readingQueue, 'pt', voice);
+      p.setQueue(readingQueue, 'pt', voice, doc.processedPages < doc.pageCount);
       p.setSpeed(speed);
       void p.playSentenceById(sentenceId);
     },
@@ -747,7 +694,7 @@ export function App() {
     (index: number) => {
       if (!isDocumentReady || !doc || doc.isScanned || readingQueue.length === 0) return;
       const p = ensurePlayer();
-      p.setQueue(readingQueue, 'pt', voice);
+      p.setQueue(readingQueue, 'pt', voice, doc.processedPages < doc.pageCount);
       p.setSpeed(speed);
       void p.playFromIndex(index);
     },
@@ -757,18 +704,18 @@ export function App() {
   const handlePrevSentence = useCallback(() => {
     if (!isDocumentReady || !doc || doc.isScanned || readingQueue.length === 0) return;
     const p = ensurePlayer();
-    p.setQueue(readingQueue, 'pt', voice);
+    p.setQueue(readingQueue, 'pt', voice, doc.processedPages < doc.pageCount);
     void p.prevSentence();
   }, [doc, ensurePlayer, isDocumentReady, readingQueue, voice]);
 
   const handleNextSentence = useCallback(() => {
     if (!isDocumentReady || !doc || doc.isScanned || readingQueue.length === 0) return;
     const p = ensurePlayer();
-    p.setQueue(readingQueue, 'pt', voice);
+    p.setQueue(readingQueue, 'pt', voice, doc.processedPages < doc.pageCount);
     void p.nextSentence();
   }, [doc, ensurePlayer, isDocumentReady, readingQueue, voice]);
 
-  // Global keyboard shortcuts (active only when document is fully ready & reading).
+  // Enable shortcuts as soon as a readable page is visible.
   useEffect(() => {
     if (!isDocumentReady || !doc || doc.isScanned || view === 'about') return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -866,16 +813,14 @@ export function App() {
       if (hadInFlightExtraction) {
         terminatePdfWorker();
       }
-      playerRef.current?.clearDocumentAudio();
+      if (isCompactDevice()) disposePlayer();
+      else playerRef.current?.clearDocumentAudio();
       summaryCacheRef.current.clear();
       summaryAttemptedRef.current.clear();
-      prewarmedSourceIdRef.current = null;
       setResetConfirmOpen(false);
 
       const controller = new AbortController();
       abortRef.current = controller;
-
-      const shouldPrewarmVoice = (pdfInput && requestedAnalyzer === 'heron') || rapidoCached;
 
       setDrawerOpen(false);
       setSource(nextSource);
@@ -888,7 +833,6 @@ export function App() {
       setDownloadPercent(null);
       setDocScanComplete(false);
       setScanPagesProgress(null);
-      setVoicePrepState(shouldPrewarmVoice ? 'pending' : 'skipped');
       setStatusMessage('');
       setExportNotice(null);
       clearReadyExportDownload();
@@ -981,6 +925,7 @@ export function App() {
                 return det.regions;
               });
             } catch (heronErr) {
+              if (controller.signal.aborted) return;
               console.warn('Heron load failed, falling back to HeuristicLayout:', heronErr);
               terminateHeronWorker();
               setDownloadPercent(null);
@@ -996,18 +941,11 @@ export function App() {
             pdfClient,
             analyzer,
             {
-              onPageReady: (partialDoc) => {
-                if (!controller.signal.aborted) {
-                  setDoc(() => {
-                    if (summaryCacheRef.current.size === 0) return partialDoc;
-                    return {
-                      ...partialDoc,
-                      blocks: partialDoc.blocks.map((b) => {
-                        const existing = summaryCacheRef.current.get(visualBlockKey(b));
-                        return existing ? { ...b, summary: existing } : b;
-                      }),
-                    };
-                  });
+              onPageReady: partialDoc => {
+                if (controller.signal.aborted || partialDoc.processedPages === partialDoc.pageCount) return;
+                if (!partialDoc.isScanned && partialDoc.blocks.length) {
+                  fileSave ??= persistFile(partialDoc.pageCount, 0);
+                  setDoc(partialDoc);
                 }
               },
               onPageProgress: (done, total) => {
@@ -1022,9 +960,10 @@ export function App() {
               },
             },
             {
-              renderScale: 2.0,
-              includePagePng: true,
-              deferFinalAssembly: true,
+              renderScale: isCompactDevice() ? 1.25 : 2.0,
+              includePagePng: !isCompactDevice(),
+              // Don't clamp a restored cursor to the end of the first page.
+              deferFinalAssembly: Boolean(recovered && (recovered.sentenceIndex || recovered.scrollTop)),
               ocr: {
                 pages: ocrPages,
                 onProgress: (page, total, percent) => {
@@ -1045,7 +984,6 @@ export function App() {
         } else {
           finalDoc = await importTextDocument(nextSource.name, rawBytes, controller.signal);
           if (controller.signal.aborted) return;
-          setDoc(finalDoc);
         }
 
         if (!controller.signal.aborted) {
@@ -1060,14 +998,15 @@ export function App() {
           if (failedOcrPages.length) {
             setFallbackWarning(previous => [previous, t.ocrFailed(failedOcrPages.join(', '))].filter(Boolean).join(' '));
           }
+          setDoc(finalDoc);
           setDocScanComplete(true);
         }
       } catch (err) {
         if ((err as Error)?.name !== 'AbortError' && !controller.signal.aborted) {
+          playerRef.current?.clearDocumentAudio();
           setSource(null);
           setDoc(null);
           setErrorMessage(err instanceof Error ? err.message : String(err));
-          setVoicePrepState('skipped');
           terminatePdfWorker();
         }
       } finally {
@@ -1075,15 +1014,16 @@ export function App() {
           abortRef.current = null;
           setDownloadPercent(null);
           setStatusMessage('');
-          // A failed Tesseract initialization can leave its nested worker alive.
-          if (failedOcrPages.length) terminatePdfWorker();
+          // Release layout weights and OCR memory before longer listening sessions.
+          terminateHeronWorker();
+          if (isCompactDevice() || failedOcrPages.length) terminatePdfWorker();
         }
       }
     },
     [
       analyzerMode,
       backend,
-      rapidoCached,
+      disposePlayer,
       clearReadyExportDownload,
       refreshCacheInfo,
       skipOptions,
@@ -1108,15 +1048,16 @@ export function App() {
       exportAbortRef.current = null;
       summaryAbortRef.current?.abort();
       summaryAbortRef.current = null;
+      terminateHeronWorker();
       if (hadInFlightExtraction) {
         terminatePdfWorker();
       } else {
         void pdfClientRef.current?.close();
       }
-      playerRef.current?.clearDocumentAudio();
+      if (isCompactDevice()) disposePlayer();
+      else playerRef.current?.clearDocumentAudio();
       summaryCacheRef.current.clear();
       summaryAttemptedRef.current.clear();
-      prewarmedSourceIdRef.current = null;
       pendingRestore.current = null;
       lastOcrRef.current = null;
       const closedSessionId = sessionIdRef.current;
@@ -1136,7 +1077,6 @@ export function App() {
       setDoc(null);
       setDocScanComplete(false);
       setScanPagesProgress(null);
-      setVoicePrepState('idle');
       setStatusMessage('');
       setDownloadPercent(null);
       setFallbackWarning(null);
@@ -1153,7 +1093,7 @@ export function App() {
       setAutoScroll(true);
       setPlayerState({ ...INITIAL_PLAYER_STATE, speed });
     },
-    [clearReadyExportDownload, speed, terminatePdfWorker],
+    [clearReadyExportDownload, disposePlayer, speed, terminatePdfWorker, terminateHeronWorker],
   );
 
   const handleConfirmReset = useCallback(() => {
@@ -1162,8 +1102,11 @@ export function App() {
   }, [handleCloseDocument, persistCursor]);
 
   const restoreSnapshot = (snap: SavedSessionSnapshot) => {
-    setAnalyzerMode(snap.analyzerMode);
-    return openDocument(new BufferDocumentSource(snap.name, new Uint8Array(snap.pdfBytes)), snap.analyzerMode, backend, snap);
+    // Older sessions used Heron by default, even on phones. Avoid loading
+    // it automatically on every reload after the browser runs out of memory.
+    const mode = isCompactDevice() ? 'heuristic' : snap.analyzerMode;
+    setAnalyzerMode(mode);
+    return openDocument(new BufferDocumentSource(snap.name, new Uint8Array(snap.pdfBytes)), mode, backend, snap);
   };
   const restoreRef = useRef(restoreSnapshot);
   restoreRef.current = restoreSnapshot;
@@ -1263,7 +1206,7 @@ export function App() {
   }, []);
 
   const handleDownloadAudio = useCallback(async () => {
-    if (!isDocumentReady || !doc || !source || doc.isScanned || readingQueue.length === 0) return;
+    if (!docScanComplete || !doc || !source || doc.isScanned || readingQueue.length === 0) return;
     if (exportAbortRef.current) return;
 
     const activePageIdx = readingQueue[playerState.currentIndex]?.pageIndex ?? 0;
@@ -1314,7 +1257,7 @@ export function App() {
     );
     const navMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
     const cores = navigator.hardwareConcurrency || 4;
-    const targetPoolSize = navMem !== undefined && navMem < 8 ? 1 : Math.min(2, Math.max(1, Math.floor(cores / 4)));
+    const targetPoolSize = isCompactDevice() || (navMem !== undefined && navMem < 8) ? 1 : Math.min(2, Math.max(1, Math.floor(cores / 4)));
     const actualPoolSize =
       uncachedCount <= 1 ? 1 : Math.min(targetPoolSize, Math.max(1, Math.ceil(uncachedCount / 2)));
 
@@ -1376,7 +1319,7 @@ export function App() {
     doc,
     ensurePlayer,
     exportScope,
-    isDocumentReady,
+    docScanComplete,
     playerState.currentIndex,
     readingQueue,
     refreshCacheInfo,
@@ -1417,71 +1360,9 @@ export function App() {
     [analyzerMode, disposePlayer, isPdf, openDocument, source],
   );
 
-  const voiceEngineLoaded = Boolean(
-    voicePrepState === 'done' ||
-      (voicePrepState === 'running' && playerRef.current?.getEngine().isLoaded?.(voice)),
-  );
-  const voiceModelActive = docScanComplete && voicePrepState === 'running' && !voiceEngineLoaded;
-  const audioBufferActive = docScanComplete && voicePrepState === 'running' && voiceEngineLoaded;
-
-  // Upfront 3-stage unified loader progress:
-  // Stage 1 (0–40%): Full document scan & layout
-  // Stage 2 (40–75%): Neural voice model download / init
-  // Stage 3 (75–100%): Initial audio buffer pre-generation
-  const unifiedOverallPercent = useMemo<number | null>(() => {
-    if (!isUnifiedLoading) return null;
-    const voiceExpected = voicePrepState !== 'skipped';
-
-    let scanFrac = 0;
-    if (docScanComplete) {
-      scanFrac = 1;
-    } else if (scanPagesProgress && scanPagesProgress.total > 0) {
-      scanFrac = Math.min(0.98, scanPagesProgress.done / scanPagesProgress.total);
-    } else if (doc && doc.pageCount > 0) {
-      scanFrac = Math.min(0.98, doc.processedPages / doc.pageCount);
-    } else if (downloadPercent !== null && downloadPercent > 0) {
-      scanFrac = (downloadPercent / 100) * 0.25;
-    }
-
-    if (!voiceExpected) {
-      const pct = Math.round(scanFrac * 100);
-      return pct > 0 ? Math.min(99, pct) : null;
-    }
-
-    let voiceModelFrac = 0;
-    if (voiceEngineLoaded) {
-      voiceModelFrac = 1;
-    } else if (voiceModelActive) {
-      if (playerState.modelDownloadPercent !== null && playerState.modelDownloadPercent > 0) {
-        voiceModelFrac = (playerState.modelDownloadPercent / 100) * 0.9;
-      } else {
-        voiceModelFrac = 0.1;
-      }
-    }
-
-    let bufferFrac = 0;
-    if (voicePrepState === 'done') {
-      bufferFrac = 1;
-    } else if (audioBufferActive && playerState.prebufferTotal > 0) {
-      bufferFrac = Math.min(0.95, playerState.prebufferCurrent / playerState.prebufferTotal);
-    }
-
-    const combined = Math.round(scanFrac * 40 + voiceModelFrac * 35 + bufferFrac * 25);
-    return combined > 0 ? Math.min(99, combined) : null;
-  }, [
-    audioBufferActive,
-    doc,
-    docScanComplete,
-    downloadPercent,
-    isUnifiedLoading,
-    playerState.modelDownloadPercent,
-    playerState.prebufferCurrent,
-    playerState.prebufferTotal,
-    scanPagesProgress,
-    voiceEngineLoaded,
-    voiceModelActive,
-    voicePrepState,
-  ]);
+  const unifiedOverallPercent = scanPagesProgress?.total
+    ? Math.min(99, Math.round(100 * scanPagesProgress.done / scanPagesProgress.total))
+    : downloadPercent;
 
   const scanDetailText =
     statusMessage ||
@@ -1491,19 +1372,6 @@ export function App() {
         ? t.processingPages(doc.processedPages, doc.pageCount)
         : t.noRegionsYet);
 
-  const voiceModelDetailText =
-    playerState.modelProgressText || t.loadingVoice;
-
-  const audioBufferDetailText =
-    playerState.prebufferTotal > 0
-      ? t.preparingAudioStep(
-          playerState.prebufferCurrent,
-          playerState.prebufferTotal,
-          playerState.bufferedSec,
-        )
-      : t.preparingAudio;
-
-  // Post-ready secondary loading banner (only when switching to an uncached voice mid-reading).
   const showRuntimeVoiceBanner =
     isDocumentReady &&
     !exportProgress &&
@@ -1675,6 +1543,7 @@ export function App() {
         hasDocument={Boolean(source)}
         isPdf={isPdf}
         isDocumentReady={isDocumentReady}
+        scanComplete={docScanComplete}
         isScannedDoc={Boolean(doc?.isScanned)}
         isExportingAudio={Boolean(exportProgress)}
         hasReadingQueue={readingQueue.length > 0}
@@ -1970,13 +1839,6 @@ export function App() {
               documentName={source.name}
               scanDone={docScanComplete}
               scanDetail={scanDetailText}
-              voiceModelDone={voiceEngineLoaded}
-              voiceModelActive={voiceModelActive}
-              voiceSkipped={voicePrepState === 'skipped'}
-              voiceModelDetail={voiceModelDetailText}
-              audioBufferDone={voicePrepState === 'done'}
-              audioBufferActive={audioBufferActive}
-              audioBufferDetail={audioBufferDetailText}
               overallPercent={unifiedOverallPercent}
               messages={t}
               onCancel={() => handleCloseDocument(false)}

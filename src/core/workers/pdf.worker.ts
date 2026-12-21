@@ -254,6 +254,19 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
       const renderViewport = page.getViewport({ scale: effectiveScale });
       const imageWidth = Math.max(1, Math.round(renderViewport.width));
       const imageHeight = Math.max(1, Math.round(renderViewport.height));
+      // The geometric analyzer uses text coordinates. Skip the full-page
+      // bitmap when neither OCR, layout preview nor the neural model needs it.
+      // A later request for a figure can render it in pdf:crop-regions.
+      if (req.includeRgba === false && !req.includePng && (!imageOnly || !req.ocrAssetUrl)) {
+        page.cleanup();
+        const response: PdfWorkerResponse = {
+          id: req.id, type: 'pdf:page-extracted', pageCount, pageIndex: clampedPage - 1,
+          width: pageWidth, height: pageHeight, imageWidth, imageHeight, textItems,
+          elapsedMs: performance.now() - t0,
+        };
+        self.postMessage(response);
+        return;
+      }
       const canvas = new OffscreenCanvas(imageWidth, imageHeight);
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) {
@@ -290,8 +303,9 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
           ocrStatus = 'failed';
         }
       }
-      const imageData = ctx.getImageData(0, 0, imageWidth, imageHeight);
-      const rgbaBuffer = imageData.data.buffer;
+      const rgbaBuffer = req.includeRgba === false
+        ? undefined
+        : ctx.getImageData(0, 0, imageWidth, imageHeight).data.buffer;
 
       // Retain the latest page canvas briefly so immediate region crops avoid re-rendering.
       lastRenderedPage = clampedPage;
@@ -307,7 +321,7 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
 
       page.cleanup();
 
-      const transfer: Transferable[] = [rgbaBuffer];
+      const transfer: Transferable[] = rgbaBuffer ? [rgbaBuffer] : [];
       if (pagePngBuffer) transfer.push(pagePngBuffer);
 
       const response: PdfWorkerResponse = {

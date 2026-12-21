@@ -288,7 +288,7 @@ export function PlayerBar({
                     state.speed,
                     state.effectiveGenSpeedX,
                   )
-                : messages.synthesizing}
+                : state.waitingForPage ? messages.waitingForPage : messages.synthesizing}
             </span>
             {(() => {
               const rebufferPct =
@@ -361,7 +361,7 @@ export function PlayerBar({
             <button
               type="button"
               className="btn-primary play-btn"
-              aria-label={isPlaying ? messages.pause : messages.play}
+              aria-label={isPlaying || isBusy ? messages.pause : messages.play}
               disabled={disabled}
               data-testid="player-play-pause"
               onClick={onTogglePlay}

@@ -4,6 +4,7 @@
  * cleanup (headers/footers, paragraph merging) as subsequent pages arrive.
  */
 
+import { hasReadablePdfText } from './types.ts';
 import type { DocumentSource } from './document-source.ts';
 import type {
   BBox,
@@ -18,7 +19,7 @@ import { assembleDocument, type RegionCropper } from './layout/pipeline.ts';
 
 export interface PdfExtractionAdapter {
   open(bytes: Uint8Array): Promise<number>;
-  extractPage(pageNumber: number, scale: number, includePng: boolean, onOcrProgress?: (percent: number) => void): Promise<PageExtract>;
+  extractPage(pageNumber: number, scale: number, includePng: boolean, onOcrProgress?: (percent: number) => void, includeRgba?: boolean): Promise<PageExtract>;
   cropRegions(
     pageNumber: number,
     scale: number,
@@ -94,7 +95,7 @@ export async function runIncrementalDocumentPipeline(
   };
 
   try {
-    let lastEmitTime = 0;
+    let nextEmitTime = 0;
     for (let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
@@ -103,6 +104,7 @@ export async function runIncrementalDocumentPipeline(
       const cached = ocr?.pages[pageNumber];
       const extracted = await pdf.extractPage(pageNumber, effectiveScale, effectiveIncludePng,
         ocr && !cached ? percent => ocr.onProgress(pageNumber, pageCount, percent) : undefined,
+        analyzer.id === 'heron',
       );
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
@@ -136,11 +138,10 @@ export async function runIncrementalDocumentPipeline(
       callbacks.onPageProgress?.(pageNumber, pageCount);
 
       const now = performance.now();
-      const shouldEmit = deferFinalAssembly
-        ? pageNumber === pageCount
-        : pageNumber <= 2 ||
-          pageNumber === pageCount ||
-          now - lastEmitTime >= 500;
+      // Never publish an empty "scanned" preview for a cover/blank page.
+      // Leave time for reading and synthesis between increasingly costly rebuilds.
+      const shouldEmit = pageNumber === pageCount || (!deferFinalAssembly &&
+        now >= nextEmitTime && (latestDoc.blocks.length > 0 || hasReadablePdfText(extracted.textItems)));
 
       if (shouldEmit) {
         latestDoc = await assembleDocument(
@@ -150,7 +151,8 @@ export async function runIncrementalDocumentPipeline(
           analyzer.id,
           cropper,
         );
-        lastEmitTime = performance.now();
+        const assembled = performance.now();
+        nextEmitTime = assembled + Math.max(650, (assembled - now) * 5);
         callbacks.onPageReady(latestDoc);
       }
     }

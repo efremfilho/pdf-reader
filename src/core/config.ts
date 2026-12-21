@@ -39,17 +39,18 @@ export const HERON_MODELS = {
 } as const satisfies Record<string, ModelSpec>;
 
 export const RAPIDO_MODEL = {
-  repoId: 'Phoonnx/phoonnx-rapido',
+  repoId: 'OpenVoiceOS-Model-Exports/rapido-pt_br-edwixx-graphemes',
+  revision: 'a8acd770982817a882462637af8e5183ff640d37',
   upstreamRepoId: 'edwixx/rapido-tts',
   license: 'Apache-2.0',
   sampleRate: 48_000,
   hopLength: 1920,
   files: {
-    config: 'edwixx__rapido-tts-int8/config.json',
-    aligner: 'edwixx__rapido-tts-int8/aligner.onnx',
-    textEncoder: 'edwixx__rapido-tts-int8/text_encoder.onnx',
-    flowModel: 'edwixx__rapido-tts-int8/model.onnx',
-    decoder: 'edwixx__rapido-tts-int8/decoder.onnx',
+    config: 'config.json',
+    aligner: 'aligner.onnx',
+    textEncoder: 'text_encoder.onnx',
+    flowModel: 'model_int8.onnx',
+    decoder: 'decoder.onnx',
   },
   fileSizes: {
     aligner: 2_448_855,

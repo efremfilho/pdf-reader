@@ -1,6 +1,6 @@
 /**
  * Isolated Rápido PT-BR 48 kHz TTS Web Worker (`edwixx/rapido-tts` via
- * `Phoonnx/phoonnx-rapido`, Apache-2.0).
+ * `OpenVoiceOS-Model-Exports/rapido-pt_br-edwixx-graphemes`, Apache-2.0).
  *
  * - Runs 4 ONNX graphs (`text_encoder`, `aligner`, `model` int8 flow DiT,
  *   and `decoder` AudioVAE 48 kHz) via self-hosted `onnxruntime-web`.
@@ -70,8 +70,16 @@ function post(msg: TtsWorkerResponse, transfer: Transferable[] = []) {
   self.postMessage(msg, transfer);
 }
 
-function modelFileUrl(base: string, relPath: string): string {
-  return `${base.replace(/\/+$/, '')}/${RAPIDO_MODEL.repoId}/resolve/main/${relPath}`;
+function modelFileUrl(base: string, file: string) {
+  const { repoId, revision, files, fileSizes } = RAPIDO_MODEL;
+  const key = (Object.keys(fileSizes) as Array<keyof typeof fileSizes>).find(k => files[k] === file);
+  // Preserve offline playback for browsers which cached the previous int8 release.
+  const previous = file === files.flowModel ? 'model.onnx' : file;
+  return {
+    url: `${base}/${repoId}/resolve/${revision}/${file}`,
+    legacyCacheUrl: `${base}/Phoonnx/phoonnx-rapido/resolve/main/edwixx__rapido-tts-int8/${previous}`,
+    expectedBytes: key ? fileSizes[key] : undefined,
+  };
 }
 
 async function probeWebGpu(): Promise<boolean> {
@@ -397,11 +405,11 @@ async function handleRequest(req: TtsWorkerRequest, enqueuedEpoch: number): Prom
       flowModelSess = await ort.InferenceSession.create(flowFetched.buffer, wasmOpts);
 
       // Run the 48 kHz FP32 AudioVAE convolutional decoder on WebGPU when available,
-      // keeping a backup copy until the first clip passes `analyzePcmHealth`.
+      // retaining the original buffer until the first clip passes `analyzePcmHealth`.
       let actualBackend: ExecutionBackend = 'wasm';
       if (tryWebGpu) {
         try {
-          decoderBufferCopy = decFetched.buffer.slice(0);
+          decoderBufferCopy = decFetched.buffer;
           decoderSess = await ort.InferenceSession.create(decFetched.buffer, {
             executionProviders: ['webgpu'],
             logSeverityLevel: 3,

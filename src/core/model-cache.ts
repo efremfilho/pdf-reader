@@ -16,25 +16,29 @@ export interface ModelFetchResult {
 }
 
 export async function fetchModelArrayBuffer(
-  url: string,
+  asset: string | { url: string; legacyCacheUrl: string; expectedBytes?: number },
   onProgress?: (loadedBytes: number, totalBytes: number) => void,
 ): Promise<ModelFetchResult> {
   const start = performance.now();
-  const hasCacheApi = typeof caches !== 'undefined';
-
-  if (hasCacheApi) {
-    const cache = await caches.open(MODEL_CACHE_NAMES[0]);
-    const cached = await cache.match(url);
-    if (cached && cached.ok) {
-      const buffer = await cached.arrayBuffer();
-      onProgress?.(buffer.byteLength, buffer.byteLength);
-      return {
-        buffer,
-        bytes: buffer.byteLength,
-        elapsedMs: performance.now() - start,
-        fromCache: true,
-      };
+  const { url, legacyCacheUrl, expectedBytes } = typeof asset === 'string'
+    ? { url: asset, legacyCacheUrl: undefined, expectedBytes: undefined } : asset;
+  // Cache Storage may exist but reject operations in a private browsing session.
+  let cache: Cache | undefined;
+  try {
+    if (typeof caches !== 'undefined') cache = await caches.open(MODEL_CACHE_NAMES[0]);
+    if (cache) {
+      for (const key of [url, legacyCacheUrl]) {
+        if (!key) continue;
+        const cached = await cache.match(key);
+        if (!cached?.ok) continue;
+        const buffer = await cached.arrayBuffer();
+        if (expectedBytes && buffer.byteLength !== expectedBytes) continue;
+        onProgress?.(buffer.byteLength, buffer.byteLength);
+        return { buffer, bytes: buffer.byteLength, elapsedMs: performance.now() - start, fromCache: true };
+      }
     }
+  } catch {
+    // Continue with a direct download when the cache cannot be read.
   }
 
   const response = await fetch(url);
@@ -42,12 +46,35 @@ export async function fetchModelArrayBuffer(
     throw new Error(`Model download failed (${response.status} ${response.statusText}): ${url}`);
   }
 
-  const totalBytes = Number(response.headers.get('content-length')) || 0;
+  const totalBytes = expectedBytes || Number(response.headers.get('content-length')) || 0;
   let buffer: ArrayBuffer;
-
-  if (!response.body) {
+  if (response.body && expectedBytes) {
+    // Fill the final buffer directly. Keeping all chunks while concatenating them
+    // would transiently duplicate the 183 MB decoder on phones.
+    const bytes = new Uint8Array(expectedBytes);
+    const reader = response.body.getReader();
+    let loaded = 0;
+    let lastProgress = -Infinity;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (loaded + value.byteLength > expectedBytes) {
+        await reader.cancel();
+        throw new Error(`Unexpected model size: ${url}`);
+      }
+      bytes.set(value, loaded);
+      loaded += value.byteLength;
+      const now = performance.now();
+      if (now - lastProgress >= 100) {
+        lastProgress = now;
+        onProgress?.(loaded, totalBytes);
+      }
+    }
+    if (loaded !== expectedBytes) throw new Error(`Incomplete model download: ${url}`);
+    buffer = bytes.buffer;
+  } else if (!response.body) {
     buffer = await response.arrayBuffer();
-    onProgress?.(buffer.byteLength, totalBytes || buffer.byteLength);
+    if (expectedBytes && buffer.byteLength !== expectedBytes) throw new Error(`Incomplete model download: ${url}`);
   } else {
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
@@ -67,13 +94,13 @@ export async function fetchModelArrayBuffer(
     }
     buffer = merged.buffer;
   }
+  onProgress?.(buffer.byteLength, totalBytes || buffer.byteLength);
 
-  if (hasCacheApi) {
+  if (cache) {
     try {
-      const cache = await caches.open(MODEL_CACHE_NAMES[0]);
       await cache.put(
         url,
-        new Response(buffer.slice(0), {
+        new Response(buffer, {
           headers: {
             'Content-Type': 'application/octet-stream',
             'Content-Length': String(buffer.byteLength),

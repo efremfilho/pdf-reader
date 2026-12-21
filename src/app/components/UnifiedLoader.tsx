@@ -4,13 +4,6 @@ export interface UnifiedLoaderProps {
   documentName: string;
   scanDone: boolean;
   scanDetail: string;
-  voiceModelDone: boolean;
-  voiceModelActive: boolean;
-  voiceSkipped: boolean;
-  voiceModelDetail: string;
-  audioBufferDone: boolean;
-  audioBufferActive: boolean;
-  audioBufferDetail: string;
   overallPercent: number | null;
   messages: UiMessages;
   onCancel: () => void;
@@ -49,23 +42,11 @@ export function UnifiedLoader({
   documentName,
   scanDone,
   scanDetail,
-  voiceModelDone,
-  voiceModelActive,
-  voiceSkipped,
-  voiceModelDetail,
-  audioBufferDone,
-  audioBufferActive,
-  audioBufferDetail,
   overallPercent,
   messages,
   onCancel,
 }: UnifiedLoaderProps) {
   const step1State: 'done' | 'active' | 'pending' = scanDone ? 'done' : 'active';
-  const step2State: 'done' | 'active' | 'pending' =
-    voiceModelDone || voiceSkipped ? 'done' : voiceModelActive ? 'active' : 'pending';
-  const step3State: 'done' | 'active' | 'pending' =
-    audioBufferDone || voiceSkipped ? 'done' : audioBufferActive ? 'active' : 'pending';
-
   return (
     <section
       className="unified-loader-stage"
@@ -169,7 +150,6 @@ export function UnifiedLoader({
           )}
         </div>
 
-        {/* 3 transparent explanatory stages: Document -> Neural Voice -> Audio Buffer */}
         <div className="unified-loader-steps">
           <div className={`loader-step-chip loader-step-${step1State}`}>
             <span className="loader-step-icon" aria-hidden="true">
@@ -186,47 +166,6 @@ export function UnifiedLoader({
             </div>
           </div>
 
-          <div className={`loader-step-chip loader-step-${step2State}`}>
-            <span className="loader-step-icon" aria-hidden="true">
-              <StepIcon state={step2State} />
-            </span>
-            <div className="loader-step-text">
-              <div className="loader-step-row">
-                <strong>{messages.loaderStepVoice}</strong>
-                <span className="loader-step-status">
-                  {voiceSkipped
-                    ? messages.loaderStepSkipped
-                    : voiceModelDone
-                      ? messages.loaderStepDone
-                      : voiceModelActive
-                        ? voiceModelDetail
-                        : messages.loaderStepPending}
-                </span>
-              </div>
-              <p className="loader-step-explain">{messages.loaderStepVoiceExplain}</p>
-            </div>
-          </div>
-
-          <div className={`loader-step-chip loader-step-${step3State}`}>
-            <span className="loader-step-icon" aria-hidden="true">
-              <StepIcon state={step3State} />
-            </span>
-            <div className="loader-step-text">
-              <div className="loader-step-row">
-                <strong>{messages.loaderStepBuffer}</strong>
-                <span className="loader-step-status">
-                  {voiceSkipped
-                    ? messages.loaderStepSkipped
-                    : audioBufferDone
-                      ? messages.loaderStepDone
-                      : audioBufferActive
-                        ? audioBufferDetail
-                        : messages.loaderStepPending}
-                </span>
-              </div>
-              <p className="loader-step-explain">{messages.loaderStepBufferExplain}</p>
-            </div>
-          </div>
         </div>
 
         <div className="unified-loader-actions">

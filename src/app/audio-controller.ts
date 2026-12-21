@@ -25,7 +25,6 @@ import { ReaderHighlighter } from './highlight.ts';
 
 export type PlaybackStatus =
   | 'idle'
-  | 'preparing'
   | 'loading-model'
   | 'buffering'
   | 'playing'
@@ -48,8 +47,7 @@ export interface PlayerSnapshot {
   rebufferTargetSec: number;
   effectiveGenSpeedX: number | null;
   measuredSingleWorkerRtf: number | null;
-  prebufferCurrent: number;
-  prebufferTotal: number;
+  waitingForPage: boolean;
   modelProgressText: string | null;
   modelDownloadPercent: number | null;
   error: string | null;
@@ -92,6 +90,8 @@ export class SynchronizedAudioPlayer {
   private standbyIndex: number = -1;
 
   private queue: ReadingQueueItem[] = [];
+  private morePages = false;
+  private waitingForPage = false;
   private lang = 'en';
   private voice = 'rapido:1';
   private speed = 1.0;
@@ -111,8 +111,6 @@ export class SynchronizedAudioPlayer {
 
   private modelProgressText: string | null = null;
   private modelDownloadPercent: number | null = null;
-  private prebufferCurrent = 0;
-  private prebufferTotal = 0;
   private rebufferReadySec = 0;
   private rebufferTargetSec = 0;
   private error: string | null = null;
@@ -349,8 +347,9 @@ export class SynchronizedAudioPlayer {
     this.emitState();
   }
 
-  setQueue(queue: ReadingQueueItem[], lang: string, voice: string): void {
-    if (this.queue === queue && lang === this.lang && voice === this.voice) return;
+  setQueue(queue: ReadingQueueItem[], lang: string, voice: string, morePages = false): void {
+    if (this.queue === queue && lang === this.lang && voice === this.voice && morePages === this.morePages) return;
+    this.morePages = morePages;
     const prevItem = this.queue[this.currentIndex];
     const prevSentenceId = prevItem?.sentenceId ?? null;
     const prevSpokenText = prevItem?.spokenText ?? null;
@@ -380,6 +379,21 @@ export class SynchronizedAudioPlayer {
       }
     } else {
       this.currentIndex = 0;
+    }
+
+    if (this.waitingForPage) {
+      // At a temporary end of text, continue from the next sentence when OCR
+      // catches up. An explicit pause/seek/close cancels this pending advance.
+      if (this.currentIndex + 1 < queue.length) {
+        void this.playFromIndex(this.currentIndex + 1);
+        return;
+      }
+      if (!morePages) {
+        this.waitingForPage = false;
+        this.status = 'idle';
+      }
+      this.emitState();
+      return;
     }
 
     const speechChanged = prevItem && prevSpokenText !== queue[this.currentIndex]?.spokenText;
@@ -486,104 +500,8 @@ export class SynchronizedAudioPlayer {
     await this.playFromIndex(this.currentIndex, this.resumeOffsetSec);
   }
 
-  /**
-   * Silently loads the active voice model and pre-synthesizes the first sentence
-   * in the background right after a document opens, so clicking Play starts audio
-   * immediately with no second loading screen.
-   */
-  async prewarm(): Promise<void> {
-    if (this.queue.length === 0) return;
-    if (
-      this.status === 'playing' ||
-      this.status === 'buffering' ||
-      this.status === 'loading-model' ||
-      this.status === 'preparing'
-    ) {
-      return;
-    }
-    const targetIdx = this.currentIndex;
-    const item = this.queue[targetIdx];
-    if (!item) return;
-
-    const engineLoaded = this.engine.isLoaded ? this.engine.isLoaded(this.voice) : this.modelLoaded;
-    if (engineLoaded && this.synthQueue.getCached(item.sentenceId)) {
-      return;
-    }
-
-    const token = this.playToken;
-    const targetVoice = this.voice;
-    this.status = 'preparing';
-    this.error = null;
-    this.emitState();
-
-    try {
-      if (!engineLoaded) {
-        const engineLabel = this.engine.displayNameForVoice?.(targetVoice) ?? 'Rápido PT-BR';
-        this.downloadTracker.reset();
-        await this.engine.load((p: ProgressPayload) => {
-          if (token !== this.playToken) return;
-          if (p.loadedBytes && p.totalBytes) {
-            const fmt = this.formatDownloadProgress(engineLabel, p.loadedBytes, p.totalBytes);
-            this.modelDownloadPercent = fmt.percent;
-            this.modelProgressText = fmt.text;
-          } else if (p.stage === 'session') {
-            this.modelDownloadPercent = null;
-            this.modelProgressText = p.detail || `${engineLabel}: initializing…`;
-          } else if (p.detail) {
-            this.modelDownloadPercent = null;
-            this.modelProgressText = `${engineLabel}: ${p.detail}`;
-          }
-          this.emitState();
-        }, targetVoice);
-        if (token !== this.playToken) return;
-        this.modelLoaded = true;
-        this.modelProgressText = null;
-        this.modelDownloadPercent = null;
-        this.emitState();
-      }
-
-      if (token !== this.playToken) return;
-      // Measure the selected voice on this device before deciding how long to wait.
-      this.prebufferCurrent = 0;
-      this.prebufferTotal = 1;
-      this.synthQueue.startInitialPrebuffer(targetIdx);
-      this.emitState();
-      const firstClip = await this.synthQueue.ensureAt(targetIdx);
-      if (token !== this.playToken) return;
-      const targetSec = this.initialBufferTarget(targetIdx);
-      this.prebufferCurrent = 1;
-      if (firstClip.durationSec < targetSec) {
-        await this.synthQueue.prebufferRange(
-          targetIdx, 6, targetSec,
-          (doneCount, plannedCount) => {
-            if (token !== this.playToken) return;
-            this.prebufferCurrent = doneCount;
-            this.prebufferTotal = plannedCount;
-            this.emitState();
-          },
-          () => token !== this.playToken,
-        );
-        if (token !== this.playToken) return;
-      }
-      this.getOrCreateBlobUrl(firstClip);
-      // Continue gently buffering up to 45s in the background now that PDF scanning is done!
-      this.synthQueue.startInitialPrebuffer(targetIdx);
-      this.status = 'idle';
-      this.modelProgressText = null;
-      this.modelDownloadPercent = null;
-      this.emitState();
-    } catch (err) {
-      if (token !== this.playToken) return;
-      console.warn('Background voice prewarm failed:', err);
-      // Silent prewarm failure should never interrupt reading; Play will retry with visible error.
-      this.status = 'idle';
-      this.modelProgressText = null;
-      this.modelDownloadPercent = null;
-      this.emitState();
-    }
-  }
-
   pause(): void {
+    this.waitingForPage = false;
     this.playToken++;
     this.handlingSentenceEnded = false;
     this.activeAudio.pause();
@@ -593,7 +511,7 @@ export class SynchronizedAudioPlayer {
     this.modelDownloadPercent = null;
     this.rebufferReadySec = 0;
     this.rebufferTargetSec = 0;
-    if (this.status === 'preparing' || this.status === 'loading-model') {
+    if (this.status === 'loading-model') {
       this.status = this.activeClip ? 'paused' : 'idle';
     } else if (this.status !== 'idle') {
       this.status = 'paused';
@@ -626,6 +544,7 @@ export class SynchronizedAudioPlayer {
   }
 
   async playFromIndex(index: number, offsetSec = 0): Promise<void> {
+    this.waitingForPage = false;
     if (this.queue.length === 0) return;
     this.unlockAudioElementsSync();
     const clamped = Math.max(0, Math.min(this.queue.length - 1, index));
@@ -788,7 +707,8 @@ export class SynchronizedAudioPlayer {
       this.handlingSentenceEnded = false;
       this.stopRafLoop();
       this.highlighter.setActiveWord(this.activeClip?.sentenceId ?? '', null);
-      this.status = 'idle';
+      this.waitingForPage = this.morePages;
+      this.status = this.morePages ? 'buffering' : 'idle';
       this.activeWord = null;
       this.emitState();
       return;
@@ -928,6 +848,8 @@ export class SynchronizedAudioPlayer {
   }
 
   private stopAndResetPosition(): void {
+    this.waitingForPage = false;
+    this.morePages = false;
     this.playToken++;
     this.stopRafLoop();
     this.audioA.pause();
@@ -959,8 +881,6 @@ export class SynchronizedAudioPlayer {
       URL.revokeObjectURL(url);
     }
     this.blobUrls.clear();
-    this.prebufferCurrent = 0;
-    this.prebufferTotal = 0;
     this.rebufferReadySec = 0;
     this.rebufferTargetSec = 0;
     this.error = null;
@@ -1014,8 +934,7 @@ export class SynchronizedAudioPlayer {
       measuredSingleWorkerRtf: this.bufferAdvisor.hasMeasurements()
         ? Number(this.bufferAdvisor.getSingleWorkerRtf().toFixed(2))
         : null,
-      prebufferCurrent: this.prebufferCurrent,
-      prebufferTotal: this.prebufferTotal,
+      waitingForPage: this.waitingForPage,
       modelProgressText: this.modelProgressText,
       modelDownloadPercent: this.modelDownloadPercent,
       error: this.error,

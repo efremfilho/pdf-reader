@@ -28,6 +28,7 @@ export type PdfWorkerRequest =
       pageNumber: number;
       scale: number;
       includePng?: boolean;
+      includeRgba?: boolean;
       ocrAssetUrl?: string;
     }
   | {
@@ -60,7 +61,7 @@ export type PdfWorkerResponse =
       ocrStatus?: 'recognized' | 'failed';
       imageWidth: number;
       imageHeight: number;
-      rgba: ArrayBuffer;
+      rgba?: ArrayBuffer;
       pagePng?: ArrayBuffer;
       elapsedMs: number;
     }

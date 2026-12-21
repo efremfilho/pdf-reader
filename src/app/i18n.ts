@@ -32,7 +32,7 @@ const MESSAGES = {
     trySample: 'Or try a built-in test PDF:',
     modelsTitle: 'Local AI Models',
     modelsInfo:
-      'Layout analysis (~69–171 MB) and Rápido speech (~221 MB) are downloaded on first use.',
+      'Read without a model download. Audio downloads the voice once (~221 MB). Docling Heron is optional (~69–171 MB).',
     webgpuReady: 'WebGPU ready',
     wasmFallback: 'WASM mode (slower than WebGPU)',
     cachedLabel: 'Cached models',
@@ -87,7 +87,7 @@ const MESSAGES = {
     languageLabel: 'Interface language',
     processingPages: (done: number, total: number) => `Scanning page ${done} of ${total}…`,
     streamingPagesChip: (done: number, total: number, lang: string) =>
-      `Streaming ${done}/${total} · ${lang.toUpperCase()}`,
+      `Reading ${done}/${total} · ${lang.toUpperCase()}`,
     bufferedAheadBadge: (count: number, sec = 0) =>
       sec >= 1 ? `+${Math.round(sec)}s ready (${count})` : `${count} ready`,
     readyPages: (total: number, lang: string, analyzer: string) =>
@@ -131,6 +131,7 @@ const MESSAGES = {
     backToReading: 'Back to reading',
     loadingVoice: 'Loading voice model…',
     synthesizing: 'Synthesizing…',
+    waitingForPage: 'Waiting for the next page…',
     rebufferingCushion: (readySec: number, targetSec: number, speed: number, genSpeedX: number | null) => {
       const ready = Math.round(readySec);
       const target = Math.max(1, Math.round(targetSec));
@@ -186,21 +187,12 @@ const MESSAGES = {
     drawerAiSection: 'AI Models & Engine',
     drawerAboutLink: 'About & Guide',
     // Unified centered loader
-    loaderTitle: 'Loading document & neural audio',
-    loaderSubtitle:
-      'You can read as soon as the text is ready. The player prepares upcoming sentences locally.',
-    loaderStepScan: '1. Reading & layout analysis',
+    loaderTitle: 'Opening document',
+    loaderSubtitle: 'Start reading as soon as text appears. Voice loads on demand.',
+    loaderStepScan: 'Reading pages',
     loaderStepScanExplain:
       'Extracting text locally. Pages without readable text use Portuguese OCR.',
-    loaderStepVoice: '2. Loading local neural voice',
-    loaderStepVoiceExplain:
-      'Downloaded once from Hugging Face and cached in your browser so future documents open much faster.',
-    loaderStepBuffer: '3. Pre-generating initial audio',
-    loaderStepBufferExplain:
-      'Preparing the opening sentences for playback.',
-    loaderStepPending: 'Waiting for previous step…',
     loaderStepDone: 'Ready',
-    loaderStepSkipped: 'On demand',
     loaderCancel: 'Cancel',
     // Tooltips
     tooltipInfoAria: (topic: string) => `Info about ${topic}`,
@@ -300,7 +292,7 @@ const MESSAGES = {
     trySample: 'Ou teste com um PDF sintético:',
     modelsTitle: 'Modelos de IA locais',
     modelsInfo:
-      'Os modelos de layout (~69–171 MB) e de voz Rápido (~221 MB) são baixados no primeiro uso.',
+      'Leia sem baixar modelos. O primeiro uso do áudio baixa a voz (~221 MB). O Docling Heron é opcional (~69–171 MB).',
     webgpuReady: 'WebGPU pronto',
     wasmFallback: 'Modo WASM (mais lento que WebGPU)',
     cachedLabel: 'Modelos em cache',
@@ -355,7 +347,7 @@ const MESSAGES = {
     languageLabel: 'Idioma da interface',
     processingPages: (done: number, total: number) => `Escaneando página ${done} de ${total}…`,
     streamingPagesChip: (done: number, total: number, lang: string) =>
-      `Streaming ${done}/${total} · ${lang.toUpperCase()}`,
+      `Lendo ${done}/${total} · ${lang.toUpperCase()}`,
     bufferedAheadBadge: (count: number, sec = 0) =>
       sec >= 1 ? `+${Math.round(sec)}s prontos (${count})` : `${count} prontas`,
     readyPages: (total: number, lang: string, analyzer: string) =>
@@ -399,6 +391,7 @@ const MESSAGES = {
     backToReading: 'Voltar para a leitura',
     loadingVoice: 'Carregando modelo de voz…',
     synthesizing: 'Sintetizando…',
+    waitingForPage: 'Aguardando a próxima página…',
     rebufferingCushion: (readySec: number, targetSec: number, speed: number, genSpeedX: number | null) => {
       const ready = Math.round(readySec);
       const target = Math.max(1, Math.round(targetSec));
@@ -454,21 +447,12 @@ const MESSAGES = {
     drawerAiSection: 'Modelos de IA e Motor',
     drawerAboutLink: 'Sobre e Guia',
     // Unified centered loader
-    loaderTitle: 'Carregando documento e áudio neural',
-    loaderSubtitle:
-      'Você pode ler assim que o texto estiver pronto. O player prepara as próximas frases no dispositivo.',
-    loaderStepScan: '1. Leitura e análise de layout',
+    loaderTitle: 'Abrindo documento',
+    loaderSubtitle: 'Você pode começar a ler assim que o texto aparecer. A voz é carregada quando você pedir o áudio.',
+    loaderStepScan: 'Processando páginas',
     loaderStepScanExplain:
       'Extraindo o texto no seu dispositivo. Nas páginas sem texto legível, o leitor usa OCR em português.',
-    loaderStepVoice: '2. Carregando voz neural local',
-    loaderStepVoiceExplain:
-      'Baixada 1 única vez do Hugging Face e salva no cache do navegador para próximas aberturas.',
-    loaderStepBuffer: '3. Preparando buffer inicial de áudio',
-    loaderStepBufferExplain:
-      'Gerando as primeiras frases para iniciar o áudio.',
-    loaderStepPending: 'Aguardando etapa anterior…',
     loaderStepDone: 'Pronto',
-    loaderStepSkipped: 'Sob demanda',
     loaderCancel: 'Cancelar',
     // Tooltips
     tooltipInfoAria: (topic: string) => `Informações sobre ${topic}`,

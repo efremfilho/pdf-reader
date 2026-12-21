@@ -1,5 +1,5 @@
 /**
- * Rápido TTS (`edwixx/rapido-tts` / `Phoonnx/phoonnx-rapido`, Apache-2.0)
+ * Rápido TTS (`edwixx/rapido-tts` / `OpenVoiceOS-Model-Exports/rapido-pt_br-edwixx-graphemes`, Apache-2.0)
  * implementation of `TtsEngine` for native 48 kHz Brazilian Portuguese (`pt-BR`).
  *
  * Both Brazilian Portuguese speakers share a single cached ONNX model,
@@ -50,18 +50,18 @@ export interface RapidoWorkerAdapter {
   terminate(): void;
 }
 
+// iOS does not report deviceMemory. Never infer ample RAM from core count alone.
+export function isCompactDevice(): boolean {
+  if (typeof navigator === 'undefined') return true;
+  const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  return (memory !== undefined && memory < 6)
+    || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+    || (navigator.maxTouchPoints > 1 && /Macintosh/i.test(navigator.userAgent));
+}
+
 function detectDefaultRapidoWorkers(): number {
-  if (typeof navigator === 'undefined') return 1;
-  const cores = navigator.hardwareConcurrency || 2;
-  const memGb = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
-  // Spawn 1 CPU helper worker alongside the primary (WebGPU/WASM) worker on
-  // multi-core machines with sufficient RAM (>= 6 GB or unknown desktop).
-  // Verified on Windows 11 Chrome: 1 WebGPU + 1 WASM-1t achieves RTF 0.62
-  // (and 2x WASM-1t achieves RTF 0.69) with zero pthread spinlock stalls.
-  if (cores >= 4 && (memGb === undefined || memGb >= 6)) {
-    return 2;
-  }
-  return 1;
+  if (isCompactDevice()) return 1;
+  return navigator.hardwareConcurrency >= 4 ? 2 : 1;
 }
 
 export class RapidoTtsEngine implements TtsEngine {

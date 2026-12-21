@@ -34,6 +34,7 @@ interface SidebarDrawerProps {
   hasDocument: boolean;
   isPdf: boolean;
   isDocumentReady: boolean;
+  scanComplete: boolean;
   isScannedDoc: boolean;
   isExportingAudio: boolean;
   hasReadingQueue: boolean;
@@ -74,6 +75,7 @@ export function SidebarDrawer({
   hasDocument,
   isPdf,
   isDocumentReady,
+  scanComplete,
   isScannedDoc,
   isExportingAudio,
   hasReadingQueue,
@@ -119,9 +121,9 @@ export function SidebarDrawer({
   if (!open) return null;
 
   const docActionsDisabled = !isDocumentReady;
-  const exportTextDisabled = !isDocumentReady || isScannedDoc;
+  const exportTextDisabled = !scanComplete || isScannedDoc;
   const exportAudioDisabled =
-    !isDocumentReady || isScannedDoc || !hasReadingQueue || isExportingAudio;
+    exportTextDisabled || !hasReadingQueue || isExportingAudio;
 
   return (
     <div
@@ -415,7 +417,7 @@ export function SidebarDrawer({
                 <select
                   id="drawer-analyzer-select"
                   data-testid="analyzer-select"
-                  disabled={!isPdf || (hasDocument && !isDocumentReady)}
+                  disabled={!isPdf || (hasDocument && !scanComplete)}
                   value={analyzerMode}
                   onChange={(e) => onAnalyzerChange(e.target.value as LayoutAnalyzerMode)}
                 >
@@ -441,7 +443,7 @@ export function SidebarDrawer({
                 <select
                   id="drawer-backend-select"
                   data-testid="backend-select"
-                  disabled={hasDocument && !isDocumentReady}
+                  disabled={hasDocument && !scanComplete}
                   value={backend}
                   onChange={(e) => onBackendChange(e.target.value as ExecutionBackend)}
                 >
@@ -502,7 +504,7 @@ export function SidebarDrawer({
                 <button
                   type="button"
                   className="btn-secondary drawer-action-btn"
-                  disabled={hasDocument && !isDocumentReady}
+                  disabled={hasDocument && !scanComplete}
                   onClick={onClearModels}
                 >
                   {messages.clearModels}

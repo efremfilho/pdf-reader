@@ -134,13 +134,14 @@ export function createPdfWorkerClient(): PdfExtractionAdapter & { terminate(): v
       return res.pageCount;
     },
 
-    async extractPage(pageNumber = 1, scale = 2.0, includePng = true, onOcrProgress?: (percent: number) => void): Promise<PageExtract> {
+    async extractPage(pageNumber = 1, scale = 2.0, includePng = true, onOcrProgress?: (percent: number) => void, includeRgba = true): Promise<PageExtract> {
       const res = await rpc.call({
         id: makeId(),
         type: 'pdf:extract-page',
         pageNumber,
         scale,
         includePng,
+        includeRgba,
         ocrAssetUrl: onOcrProgress ? new URL('ocr/', getAppBaseUrl()).href : undefined,
       }, [], progress => onOcrProgress?.(progress.percent ?? 0));
       if (res.type !== 'pdf:page-extracted') {
@@ -155,7 +156,7 @@ export function createPdfWorkerClient(): PdfExtractionAdapter & { terminate(): v
         renderScale: res.imageWidth / res.width,
         imageWidth: res.imageWidth,
         imageHeight: res.imageHeight,
-        rgba: new Uint8ClampedArray(res.rgba),
+        rgba: res.rgba ? new Uint8ClampedArray(res.rgba) : undefined,
         pagePng: res.pagePng ? new Uint8Array(res.pagePng) : undefined,
       };
     },

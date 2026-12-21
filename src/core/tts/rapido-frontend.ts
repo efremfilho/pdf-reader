@@ -1,6 +1,6 @@
 /**
  * Pure TypeScript Brazilian Portuguese (`pt-BR`) text frontend for Rápido TTS
- * (`edwixx/rapido-tts` / `Phoonnx/phoonnx-rapido`, Apache-2.0, 48 kHz).
+ * (`edwixx/rapido-tts` / `OpenVoiceOS-Model-Exports/rapido-pt_br-edwixx-graphemes`, Apache-2.0, 48 kHz).
  *
  * Converts raw written Portuguese (numbers, R$, dates, times, percentages,
  * ordinals, Roman numerals, units, abbreviations, and common tech loanwords)
